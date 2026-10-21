@@ -15,6 +15,8 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *************************************************************************/
+// Modified October 2026: Fedora evdev capture, OBS compatibility and supervised lifecycle.
+
 
 #pragma once
 #include <SDL3/SDL.h>
@@ -35,4 +37,5 @@ extern std::atomic<bool> state;
 extern std::thread sdl_poll_thread;
 extern bool start();
 extern void stop();
+void poll(); // evdev client calls on the main thread
 }

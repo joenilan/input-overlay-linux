@@ -12,6 +12,7 @@ permissions:
   contents: write
 jobs:
   build-project:
+    if: github.repository == 'univrsal/input-overlay'
     name: Build Project 🧱
     uses: ./.github/workflows/build-project.yaml
     secrets: inherit
@@ -20,7 +21,7 @@ jobs:
 
   create-release:
     name: Create Release 🛫
-    if: github.ref_type == 'tag'
+    if: github.repository == 'univrsal/input-overlay' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     needs: build-project
     defaults:

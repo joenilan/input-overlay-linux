@@ -15,10 +15,15 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *************************************************************************/
+// Modified October 2026: Fedora evdev capture, OBS compatibility and supervised lifecycle.
+
 
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <csignal>
+#include <atomic>
 
 #define blograw(level, fmt, ...) printf("%s: " fmt, level, ##__VA_ARGS__)
 #define blog(level, fmt, ...) printf("%s: " fmt "\n", level, ##__VA_ARGS__)
@@ -28,17 +33,26 @@
 
 namespace util {
 typedef struct {
-    bool verbose;
-    bool monitor_gamepad;
-    bool monitor_mouse;
-    bool monitor_keyboard;
+    int duration;
+    int list_devices;
+    char *devices;
+    char *protocol;
+    int legacy_protocol;
+    int verbose;
+    int monitor_gamepad;
+    int monitor_mouse;
+    int monitor_keyboard;
     char username[64];
     char *websocket_address;
 } config;
 
 extern config cfg;
+extern volatile sig_atomic_t stop_requested;
+extern std::atomic<bool> owner_closed;
+bool stopping();
+void limit_capture(unsigned seconds);
 
-enum return_codes { RET_NETWORK_INIT, RET_ARGUMENT_PARSING, RET_NO_HOOKS, RET_GAMEPAD_INIT, RET_UIOHOOK_INIT };
+enum return_codes { RET_NETWORK_INIT = 1, RET_ARGUMENT_PARSING, RET_NO_HOOKS, RET_GAMEPAD_INIT, RET_UIOHOOK_INIT };
 
 void sleep_ms(uint32_t ms);
 

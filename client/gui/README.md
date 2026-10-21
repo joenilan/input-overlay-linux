@@ -1,0 +1,39 @@
+## Native desktop shell
+
+GPUI Kit 0.7.3 + ksni 0.3.6, supervising `io_client` as a separate executable. The core stays GPL-2.0; this independently linked Rust frontend is GPL-3.0-only. No receiver rewrite.
+
+Read-only design references were resolved from the user's shorthand:
+
+- LinX: `beacn-link-linux/app-gpui` and `app-core/src/tray.rs`.
+- Jawjack: `jawjack/crates/desktop/src/theme.rs`.
+- Haiwire: `xhw_haiwire/experiments/gpui-window/src/theme.rs`.
+
+The app follows their shared dark shell/panel/control palette, 14px text, 6px controls and 10px panels, Jawjack lilac actions/mint live status, and LinX's explicit Quit, single-instance and close-to-tray behavior. No reference checkout was changed. The development-only `frame.rs` own-window capture helper is adapted from LinX under its GPL-3.0 license. Vendored platform/ksni patches and licenses are documented in `vendor/README.md`.
+
+Primary technical references: https://gpui-kit.com/docs/getting-started/, https://gpui-kit.com/docs/installation/, https://docs.rs/ksni/latest/ksni/, https://github.com/iovxw/ksni.
+
+Build via the `sender_gui` CMake target in the parent README, which places the GUI beside its owned capture executable. For development: `RUSTC_WRAPPER= cargo build --locked --offline --manifest-path client/gui/Cargo.toml`; tests use `cargo test` with the same flags. No security grants, package installation, login startup or input capture occur during build or tests.
+
+The default window is 400×240: status icon, server, source and Connect/Disconnect. Settings opens a 400×360 form; device filters, login startup and input-access removal are under Advanced. Devices, Logs and the bounded Test live under Diagnostics. Back/Cancel discards unsaved settings; Save returns to the connection window.
+
+Normal first use is **Connect → Allow input & connect → Fedora password prompt**. Device-access checks and authentication run off the render thread. Only successful, uncancelled approval proceeds to the ordinary keyboard/mouse sender. Later on/off toggles reuse access. Closing the window during approval cancels the pending connection; ordinary capture still closes to the tray. Settings provides authenticated access removal. No live capture or real authorization is performed by demo/smoke tests.
+
+### Developer control
+
+While running, the app exposes `$XDG_RUNTIME_DIR/input-overlay-sender-control.sock` (demo: `input-overlay-sender-demo-control.sock`). It uses LinX's bounded same-user JSONL transport, adapted from `beacn-link-linux/app-gpui/src/control.rs` under GPL-3.0-only. The socket is mode 0600 in a private user-owned directory, checks Linux peer credentials, and never listens over TCP. `--control-socket /absolute/private/path.sock` overrides the path. Stale sockets are recovered only after acquiring the app's single-instance lock; unrelated files and live listeners are preserved.
+
+`python3 client/gui/control.py state` reads status, owned sender PID, configured receiver, aggregate input/transport activity, access state, tray/window state, test state, and bounded diagnostic logs. It never returns key contents, keycodes, typed text, positions or raw events. `logs`, `devices`, `settings` and `components` provide focused views. Aggregate activity updates once per second during normal capture and is retained as state rather than filling the console.
+
+Requests have an `id` and `op`, for example `{"id":1,"op":"state"}`. Responses use LinX's envelope: `{"id":1,"result":{"ok":true,"value":{...}}}`. UI/control operations are `show`, `hide`, `tab` (`index` 0..4), `click` (`target` from `components`), `resize`, `scroll`, `settings.set`, `connect`/`turn_on`, `disconnect`/`turn_off`, `refresh`, `clear_logs`, `tray.activate`, `tray.toggle`, `tray.quit` and `quit`. They dispatch on GPUI's owner thread. Named clicks use GPUI event handlers, never the host's mouse or keyboard. Settings changes require the sender to be off. `approve_access` requires a pending review plus `confirm:true`; `remove_access` requires off plus `confirm:true`. Both still open Fedora's local authentication prompt. Starting capture through this socket requires the same announced/authorized live-input scope as the UI.
+
+`screenshot` captures only the app's own window and writes a private PPM next to the socket, refusing to overwrite an existing file. Read and remove that frame before requesting another. GPU readback or X11/XWayland own-window fallback is required; an unsupported native Wayland backend returns an explicit error. It never captures the desktop. The existing tray uses LinX's activation-token handling, close-to-tray, explicit Quit, and attention icons.
+
+The manual integration check `python3 client/tests/control_ui_test.py /absolute/path/input-overlay-sender` runs only a demo app on a private Xvfb display with isolated runtime/config/cache data. It tests the actual socket, UI clicks and disabled controls, settings, demo on/off, hide, tray reopen/toggle, screenshots, quit and socket cleanup. No real input is captured or sent.
+
+The **Test** tab prepares metadata only and waits for explicit consent plus **Start test**. Local authentication starts a test using the saved OBS address, client name, keyboard/mouse selection, device filter and receiver version: five seconds of visible countdown with no grant, then at most 30 seconds of capture. Stop, closing the window or Quit cancels. The root helper pins original device inodes with O_PATH descriptors, preserves ACL masks, runs the sender as the original account, and restores original ACLs. An independent finite rollback guardian handles helper loss; the GUI checks ACL restoration and stopped sender independently. No autostart, udev rules, group changes or persistent access are involved. Test evidence is in `~/.cache/input-overlay-sender/tests/`. Never type private input during this test; same-account apps can use its temporary read access.
+
+The new keyboard/arrow mark uses the same palette and silhouette for the header, native X11 window and tray. Gray means off; amber means connecting/waiting or missing input access; green means an established OBS connection; red means error. Demo mode is blue. Multi-size tray pixmaps (16, 22, 32, 64) are antialiased and update while the window is hidden. The tray tooltip identifies the OBS host/port and client name. The dev socket exposes `status_icon` and `window_size`; the reconnect integration test checks actual StatusNotifierItem IconPixmap/ToolTip changes over D-Bus. `sender_desktop` explicitly registers the launcher and icon for the current user, providing Wayland app identity without changing startup or input permissions.
+
+Receiver version: Settings offers **5.0.6** (default, legacy scan codes / 40-byte records) and **5.1.0+** (virtual keys / 32-byte records). Turn off, select, Save, then turn on. The dev socket exposes this as `settings.protocol` (`legacy` or `current`); the corresponding named buttons are `protocol-legacy` and `protocol-current`. Named navigation retains `tab-0` (connection), `tab-1` (Settings), and `tab-2/3/4` (Devices/Logs/Test). `advanced` opens additional settings; `cancel-settings` discards edits. The optional bounded test follows the saved choice.
+
+OBS restarts: while enabled, core connection failures (exit code 1) enter `reconnecting` / **On · waiting for OBS** and retry after two seconds. The fresh core waits for its handshake before opening input streams and sends neutral state after reconnecting. Off/Quit cancel queued retries; closing to the tray keeps them enabled. Other exit codes remain errors. Run `python3 client/tests/reconnect_ui_test.py client/build-fedora/input-overlay-sender client/build-fedora/sender_lifecycle_stub` for a private Xvfb integration test with a loopback receiver and a compiled capture stub: no real input or permission changes.

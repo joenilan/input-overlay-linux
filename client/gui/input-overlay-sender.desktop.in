@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Input Overlay
+Comment=Connect keyboard and mouse input to OBS
+Exec="@CMAKE_CURRENT_BINARY_DIR@/input-overlay-sender" --show
+Icon=@CMAKE_CURRENT_SOURCE_DIR@/gui/input-overlay-sender.svg
+Terminal=false
+Categories=Network;
+StartupNotify=true
+StartupWMClass=io.github.input_overlay.sender

@@ -1,0 +1,32 @@
+[package]
+name = "input-overlay-sender"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[features]
+ui-test = []
+
+[dependencies]
+gpui-kit = { version = "=0.7.3", features = ["test-support"] }
+gpui-pre-linux = "=0.3.9"
+ksni = { version = "=0.3.6", features = ["blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+raw-window-handle = "0.6.2"
+unicode-properties = "=0.1.3"
+nix = { version = "0.31", features = ["signal", "process"] }
+
+[patch.crates-io]
+ksni = { path = "vendor/ksni" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+strip = "symbols"

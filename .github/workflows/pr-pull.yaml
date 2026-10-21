@@ -15,6 +15,7 @@ concurrency:
 jobs:
 
   build-project:
+    if: github.repository == 'univrsal/input-overlay'
     name: Build Project 🧱
     uses: ./.github/workflows/build-project.yaml
     secrets: inherit
