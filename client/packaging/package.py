@@ -116,10 +116,18 @@ def main():
     for directory in ('SOURCES','SPECS','BUILD','BUILDROOT','RPMS','SRPMS'):(top/directory).mkdir(parents=True,exist_ok=True)
     shutil.copy2(binary,top/'SOURCES'/binary.name)
     spec=top/'SPECS/input-overlay-sender.spec'
-    spec.write_text((ROOT/'client/packaging/input-overlay-sender.spec').read_text().replace('install -D -m 0644 io.github.input_overlay.sender.desktop','install -D -m 0644 packaging/io.github.input_overlay.sender.desktop'))
+    spec.write_text((ROOT/'client/packaging/input-overlay-sender.spec').read_text())
     with (build/'rpmbuild.log').open('w') as log:
         subprocess.run(['rpmbuild','-bb','--define',f'_topdir {top}','--define','dist .fc44','--define','debug_package %{nil}',str(spec)],check=True,stdout=log,stderr=subprocess.STDOUT)
     rpm=next((top/'RPMS/x86_64').glob(f'{name}-*.rpm'))
+    # Verify the packaged bytes without installing anything or running scriptlets.
+    with tempfile.TemporaryDirectory(prefix='sender-rpm-check-',dir=build) as temporary, tempfile.TemporaryFile() as payload:
+        subprocess.run(['rpm2cpio',str(rpm)],check=True,stdout=payload)
+        payload.seek(0)
+        subprocess.run(['cpio','-idm','--quiet','--no-preserve-owner'],cwd=temporary,stdin=payload,check=True)
+        installed=Path(temporary)/'usr/libexec/input-overlay-sender'
+        for filename,digest in info['binaries'].items():
+            if sha(installed/filename)!=digest:raise SystemExit(f'RPM changed the recorded binary: {filename}')
     shutil.copy2(rpm,output/rpm.name)
     assets=[binary,source,output/rpm.name]
     (output/'SHA256SUMS').write_text(''.join(f'{sha(path)}  {path.name}\n' for path in assets))

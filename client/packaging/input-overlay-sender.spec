@@ -9,6 +9,12 @@ Requires:       python3, polkit, acl, systemd-udev, SDL3
 Requires:       fontconfig, vulkan-loader, libglvnd-egl
 ExclusiveArch:  x86_64
 
+# Both release executables are already stripped. Preserve their recorded hashes
+# so BUILD-INFO.json identifies the exact binaries in either download.
+%global __brp_strip %{nil}
+%global __brp_strip_comment_note %{nil}
+%global __brp_strip_lto %{nil}
+
 %description
 A tray client that sends selected keyboard and mouse input from Linux to the
 Input Overlay plugin in OBS on a trusted LAN. Supports native Wayland apps,
@@ -27,7 +33,7 @@ install -d %{buildroot}%{_libexecdir}/%{name} %{buildroot}%{_bindir}
 install -m 0755 input-overlay-sender io_client %{buildroot}%{_libexecdir}/%{name}/
 install -m 0644 input-overlay-access-setup.py input-overlay-test-helper.py %{buildroot}%{_libexecdir}/%{name}/
 ln -s ../libexec/%{name}/input-overlay-sender %{buildroot}%{_bindir}/input-overlay-sender
-install -D -m 0644 io.github.input_overlay.sender.desktop %{buildroot}%{_datadir}/applications/io.github.input_overlay.sender.desktop
+install -D -m 0644 packaging/io.github.input_overlay.sender.desktop %{buildroot}%{_datadir}/applications/io.github.input_overlay.sender.desktop
 install -D -m 0644 input-overlay-sender.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.input_overlay.sender.svg
 
 %preun
