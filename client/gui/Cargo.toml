@@ -1,6 +1,6 @@
 [package]
 name = "input-overlay-sender"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -19,6 +19,7 @@ unicode-properties = "=0.1.3"
 nix = { version = "0.31", features = ["signal", "process"] }
 
 [patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }
 ksni = { path = "vendor/ksni" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 

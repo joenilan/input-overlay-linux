@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='input-overlay-reconnect-') as folder:
                 if cycle==0:
                     # Remain closed across multiple failed attempts; no capture
                     # stub starts while the receiver is offline.
-                    rpc('hide');time.sleep(4.5)
+                    rpc('click',target='close-window');time.sleep(4.5)
                     until(lambda s:s['sender']['phase']=='reconnecting' and not s['window_open'])
                     rpc('tray.activate');until(lambda s:s['window_open'])
                     components=rpc('components')['controls']

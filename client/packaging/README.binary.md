@@ -1,4 +1,4 @@
-# Input Overlay Sender 0.1.0 — Fedora 44 x86_64
+# Input Overlay Sender 0.1.1 — Fedora 44 x86_64
 
 Source, releases and build instructions:
 https://github.com/joenilan/input-overlay-linux
@@ -7,7 +7,7 @@ This is a personal project shared as-is. No auto-updater or background update ch
 
 ## Fedora RPM
 
-Install with `sudo dnf install ./input-overlay-sender-0.1.0-1.fc44.x86_64.rpm`, then open Input Overlay from your application menu. Dependencies are resolved by DNF. The package itself does not grant input access or start capture.
+Install with `sudo dnf install ./input-overlay-sender-0.1.1-1.fc44.x86_64.rpm`, then open Input Overlay from your application menu. Dependencies are resolved by DNF. The package itself does not grant input access or start capture.
 
 ## Portable archive
 

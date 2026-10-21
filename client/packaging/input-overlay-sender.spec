@@ -1,5 +1,5 @@
 Name:           input-overlay-sender
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Compact Wayland keyboard/mouse sender for the OBS Input Overlay plugin
 License:        GPL-2.0-only AND GPL-3.0-only
@@ -63,5 +63,9 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/io.github.input_overlay.sender.svg
 
 %changelog
+* Wed Oct 21 2026 DreadedZombie <153985+joenilan@users.noreply.github.com> - 0.1.1-1
+- Frameless rounded window, custom controls and compact settings.
+- Additional shortcut and Japanese key mappings for both receiver profiles.
+
 * Wed Oct 21 2026 DreadedZombie <joenilan@users.noreply.github.com> - 0.1.0-1
 - Initial Fedora 44 keyboard/mouse sender release.

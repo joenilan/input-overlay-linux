@@ -6,6 +6,11 @@
 namespace evdev {
 uint16_t keycode(unsigned code)
 {
+    // Additional shortcut/Japanese mappings adapted from univrsal's GPL-2.0
+    // evdev_keycode_map.cpp, copyright 2026 univrsal <uni@vrsal.cc>:
+    // https://github.com/univrsal/input-overlay/pull/515
+    // Reviewed at b994fca73acfd781d5e3842f8c982590a9bf258b.
+    // That source credits https://codeberg.org/MaxCross/obs-input-overlay-zig.
     switch(code) {
     case KEY_ESC: return VC_ESCAPE;
     case KEY_BACKSPACE: return VC_BACKSPACE;
@@ -65,6 +70,21 @@ uint16_t keycode(unsigned code)
     case KEY_POWER: return VC_POWER;
     case KEY_SLEEP: return VC_SLEEP;
     case KEY_WAKEUP: return VC_WAKE;
+    case KEY_SEARCH: return VC_BROWSER_SEARCH;
+    case KEY_HOMEPAGE: return VC_BROWSER_HOME;
+    case KEY_BACK: return VC_BROWSER_BACK;
+    case KEY_FORWARD: return VC_BROWSER_FORWARD;
+    case KEY_REFRESH: return VC_BROWSER_REFRESH;
+    case KEY_BOOKMARKS: return VC_BROWSER_FAVORITES;
+    case KEY_CALC: return VC_APP_CALCULATOR;
+    case KEY_MAIL: return VC_APP_MAIL;
+    case KEY_MEDIA: return VC_MEDIA_SELECT;
+    case KEY_EJECTCD: return VC_MEDIA_EJECT;
+    case KEY_RO: return VC_UNDERSCORE;
+    case KEY_KATAKANA: return VC_KATAKANA;
+    case KEY_HIRAGANA: return VC_HIRAGANA;
+    case KEY_HENKAN: return VC_KANJI;
+    case KEY_YEN: return VC_YEN;
     case KEY_A: return VC_A;
     case KEY_B: return VC_B;
     case KEY_C: return VC_C;
@@ -192,6 +212,17 @@ uint16_t legacy_keycode(unsigned code)
     case KEY_PLAYPAUSE: return 0xe022;
     case KEY_PREVIOUSSONG: return 0xe010;
     case KEY_STOPCD: return 0xe024;
+    // These extended shortcut codes are unchanged between receiver profiles.
+    case KEY_SEARCH: case KEY_HOMEPAGE: case KEY_BACK: case KEY_FORWARD:
+    case KEY_REFRESH: case KEY_BOOKMARKS: case KEY_CALC: case KEY_MAIL:
+    case KEY_MEDIA: case KEY_EJECTCD: return keycode(code);
+    // Released 5.0.6 physical codes, also retained in the plugin's compatibility
+    // table in src/util/overlay.cpp. Do not send current virtual codes here.
+    case KEY_RO: return 0x0073;
+    case KEY_KATAKANA: return 0x0070;
+    case KEY_HIRAGANA: return 0x007b;
+    case KEY_HENKAN: return 0x0079;
+    case KEY_YEN: return 0x007d;
     default: return 0;
     }
 }

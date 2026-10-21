@@ -60,6 +60,47 @@ static void translation()
     CHECK(pointer.feed(0, input(EV_KEY, KEY_A, 1)).empty());
     CHECK(evdev::keycode(KEY_KPENTER) == VC_KP_ENTER && evdev::keycode(KEY_F24) == VC_F24);
 }
+static void extended_keyboard_compatibility()
+{
+    // Numeric receiver fixtures independent of our uiohook constant names.
+    // Legacy Japanese positions come from the plugin's old-preset conversion
+    // table; shortcuts retain the same extended codes in both profiles.
+    const struct { unsigned linux_code; uint16_t current, legacy; } cases[] = {
+        {KEY_SEARCH,0xe065,0xe065}, {KEY_HOMEPAGE,0xe032,0xe032},
+        {KEY_BACK,0xe06a,0xe06a}, {KEY_FORWARD,0xe069,0xe069},
+        {KEY_REFRESH,0xe067,0xe067}, {KEY_BOOKMARKS,0xe066,0xe066},
+        {KEY_CALC,0xe021,0xe021}, {KEY_MAIL,0xe06c,0xe06c},
+        {KEY_MEDIA,0xe06d,0xe06d}, {KEY_EJECTCD,0xe02c,0xe02c},
+        {KEY_RO,0x020b,0x0073}, {KEY_KATAKANA,0x00f1,0x0070},
+        {KEY_HIRAGANA,0x00f2,0x007b}, {KEY_HENKAN,0x0019,0x0079},
+        {KEY_YEN,0x020c,0x007d},
+    };
+    for(bool legacy : {false,true}) for(const auto &entry : cases) {
+        const auto code = legacy ? entry.legacy : entry.current;
+        evdev::translator keys(true,false,legacy), pointer(false,true,legacy);
+        auto press = keys.feed(1,input(EV_KEY,entry.linux_code,1));
+        CHECK(press.size()==1 && press[0].type==EVENT_KEY_PRESSED);
+        CHECK(press[0].data.keyboard.keycode==code && press[0].data.keyboard.keychar==0);
+        CHECK(keys.feed(1,input(EV_KEY,entry.linux_code,2)).empty());
+        CHECK(keys.feed(2,input(EV_KEY,entry.linux_code,1)).empty());
+        CHECK(keys.release(1,10).empty()); // second keyboard still holds it
+        auto release = keys.release(2,11);
+        CHECK(release.size()==1 && release[0].type==EVENT_KEY_RELEASED);
+        CHECK(release[0].data.keyboard.keycode==code);
+        CHECK(pointer.feed(1,input(EV_KEY,entry.linux_code,1)).empty());
+        buffer wire; event_packet::header(wire,"extended-keyboard-test");
+        event_packet::append(wire,press[0],legacy);
+        event_packet::append(wire,release[0],legacy);
+        const size_t record = 1+(legacy ? 40 : 32);
+        CHECK(wire.write_pos()==64+2*record);
+        CHECK(read_le(wire.get(),64+1+20,2)==code);
+        CHECK(read_le(wire.get(),64+record+1+20,2)==code);
+        bool reset = false;
+        for(const auto &event : keys.neutral(12))
+            if(event.type==EVENT_KEY_RELEASED && event.data.keyboard.keycode==code) reset=true;
+        CHECK(reset);
+    }
+}
 // Independent receiver-side layout for the released 5.0.6 Windows x64 ABI.
 // Its wheel union is larger, so the event is 40 bytes despite identical key
 // offsets. Decoding adjacent records catches the original stream desync.
@@ -274,6 +315,6 @@ static void arguments()
 int main()
 {
     mg_log_set("0");
-    arguments(); discovery(); translation(); receiver_versions(); buffer out; packet(out); transport(out); transport(out,true);
+    arguments(); discovery(); translation(); extended_keyboard_compatibility(); receiver_versions(); buffer out; packet(out); transport(out); transport(out,true);
     std::cout << "Synthetic evdev translation, receiver ABI and localhost WebSocket tests passed\n";
 }

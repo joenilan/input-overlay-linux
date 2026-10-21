@@ -1,4 +1,5 @@
 mod frame;
+mod chrome;
 mod icon;
 mod window_icon;
 mod ui;
@@ -13,7 +14,7 @@ mod tray;
 use test_flow::{TestFlow, TestPhase};
 
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, Theme, ThemeMode, TitleBar,
+    Disableable, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     input::{Input, InputState},
     switch::Switch,
@@ -103,6 +104,7 @@ struct SettingsView {
     advanced: bool,
     native_icon: Option<icon::Status>,
     access_expanded: bool,
+    size_initialized: bool,
     tab: usize,
     message: String,
     confirm_login: bool,
@@ -143,6 +145,7 @@ impl SettingsView {
             advanced: false,
             native_icon: None,
             access_expanded: false,
+            size_initialized: false,
             tab: 0,
             message: String::new(),
             confirm_login: false,
@@ -245,48 +248,39 @@ fn open_settings(cx: &mut App) {
             return;
         }
     }
-    let handle = gpui_kit::open_window(
+    let mut built = None;
+    let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(400.), px(240.)),
+                chrome::outer_size(400., 240.),
                 cx,
             ))),
-            window_min_size: Some(size(px(360.), px(240.))),
+            window_min_size: Some(chrome::outer_size(360., 240.)),
             app_id: Some("io.github.input_overlay.sender".into()),
-            ..TitleBar::window_options()
+            titlebar: Some(TitlebarOptions {
+                title: Some("Input Overlay".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_owns_titlebar_drag: true,
+            ..Default::default()
         },
-        cx,
         |w, cx| {
-            w.on_window_should_close(cx, |w, cx| {
-                if let Some(worker) = &cx.global::<Core>().worker {
-                    if matches!(worker.snapshot().phase, Phase::AccessNeeded | Phase::SettingUp) {
-                        worker.disconnect();
-                    }
-                }
-                if let Some(test) = &cx.global::<Core>().test {
-                    test.cancel();
-                }
-                let available = cx
-                    .global::<Core>()
-                    .tray
-                    .as_ref()
-                    .and_then(|t| *t.available.lock().unwrap())
-                    == Some(true);
-                if available {
-                    true
-                } else {
-                    w.minimize_window();
-                    false
-                }
-            });
-            cx.new(|cx| SettingsView::new(w, cx))
+            w.on_window_should_close(cx, chrome::close_requested);
+            let view = cx.new(|cx| SettingsView::new(w, cx));
+            built = Some(view.clone());
+            // Override the component root's opaque square background. Only the
+            // rounded application surface paints inside the rounded frame.
+            cx.new(|cx| base::Root::new(view, w, cx).bg(transparent_black()))
         },
     );
     match handle {
-        Ok((handle, view)) => {
-            cx.global_mut::<Core>().view = Some(view);
-            cx.global_mut::<Core>().window = Some(handle);
+        Ok(handle) => {
+            cx.global_mut::<Core>().view = built;
+            cx.global_mut::<Core>().window = Some(handle.into());
             cx.activate(true);
         }
         Err(error) => {

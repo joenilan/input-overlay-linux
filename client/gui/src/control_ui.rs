@@ -10,7 +10,7 @@ const BUTTONS: &[&str] = &[
     "keyboard", "mouse", "refresh", "clear", "quit", "test-consent", "start-test", "stop-test", "refresh-test",
     "tab-0", "tab-1", "tab-2", "tab-3", "tab-4",
     "protocol-legacy", "protocol-current",
-    "advanced", "cancel-settings",
+    "advanced", "cancel-settings", "minimize-window", "close-window",
 ];
 
 pub fn dispatch(request: super::control::Request, cx: &mut App) -> bool {
@@ -30,8 +30,11 @@ pub fn dispatch(request: super::control::Request, cx: &mut App) -> bool {
 fn execute(request: &Value, cx: &mut App) -> Result<Value, String> {
     let op = request["op"].as_str().ok_or("Missing op")?;
     let window = cx.global::<Core>().window.filter(|w| cx.windows().contains(w));
-    let dimensions = if matches!(op,"state"|"snapshot"|"status") {
-        window.and_then(|w|w.update(cx,|_,w,_|json!({"width":f32::from(w.viewport_size().width),"height":f32::from(w.viewport_size().height)})).ok())
+    let geometry = if matches!(op,"state"|"snapshot"|"status") {
+        window.and_then(|w|w.update(cx,|_,w,_|json!({
+            "size":{"width":f32::from(w.viewport_size().width),"height":f32::from(w.viewport_size().height)},
+            "frame":{"client_decorated":matches!(w.window_decorations(),Decorations::Client{..}),"inset":f32::from(w.client_inset().unwrap_or(px(0.)))}
+        })).ok())
     } else {None};
     let core = cx.global::<Core>();
     let snapshot = core.worker.as_ref().unwrap().snapshot();
@@ -45,7 +48,8 @@ fn execute(request: &Value, cx: &mut App) -> Result<Value, String> {
             "control_socket":super::control::path(),
             "tab":core.view.as_ref().map(|v| v.read(cx).tab),
             "status_icon":{"state":super::icon::Status::from_snapshot(&snapshot,core.demo).name(),"color":format!("#{:06x}",super::icon::Status::from_snapshot(&snapshot,core.demo).color())},
-            "window_size":dimensions,
+            "window_size":geometry.as_ref().map(|g|&g["size"]),
+            "window_frame":geometry.as_ref().map(|g|&g["frame"]),
             "uptime_ms":core.started.elapsed().as_millis(),
             "capture_contents_available":false,
         })),

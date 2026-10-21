@@ -31,11 +31,11 @@ impl SettingsView {
                     240.
                 },
             ),
-            1 => (400., if self.advanced { 520. } else { 360. }),
+            1 => (400., if self.advanced { 480. } else { 320. }),
             4 => (480., 540.),
             _ => (480., 400.),
         };
-        window.resize(size(px(w), px(h)));
+        window.resize(chrome::outer_size(w, h));
     }
 }
 impl Render for SettingsView {
@@ -53,43 +53,31 @@ impl Render for SettingsView {
             window_icon::update(window, status);
         }
         let access = snapshot.phase == Phase::AccessNeeded;
+        // The first Wayland configure can still include the compositor's old
+        // decoration extents. Size once after the client frame is established.
+        if !self.size_initialized {
+            self.size_initialized = true;
+            self.resize_page(window, cx);
+        }
         if self.tab == 0 && self.access_expanded != access {
             self.access_expanded = access;
             self.resize_page(window, cx);
         }
         let disabled = running || testing;
         let header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                svg()
-                    .path("sender.svg")
-                    .size(px(16.))
-                    .text_color(rgb(status.color())),
-            )
-            .child("Input Overlay");
-        let page_header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("tab-0")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("Back")
-                    .on_click(cx.listener(|this, _, w, cx| this.navigate(0, w, cx))),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.tab == 1 {
-                        "Settings"
-                    } else {
-                        "Diagnostics"
-                    }),
-            );
+            .h(px(42.)).flex_shrink_0().px(px(12.))
+            .flex().items_center().gap(px(6.))
+            .when(self.tab != 0, |d| d.child(
+                Button::new("tab-0").ghost().small().size(px(26.)).p_0()
+                    .icon(IconName::ArrowLeft).tooltip("Back to connection")
+                    .on_click(cx.listener(|this, _, w, cx| this.navigate(0, w, cx)))
+            ))
+            .child(div().id("window-drag").flex_1().h_full().flex().items_center().gap_2()
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                .when(self.tab == 0, |d| d.child(svg().path("sender.svg").size(px(15.)).text_color(rgb(status.color()))))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(12.)).text_color(rgb(0xb5bac5))
+                    .child(if self.tab == 0 {"Input Overlay"} else if self.tab == 1 {"Settings"} else {"Diagnostics"})))
+            .child(chrome::controls(cx));
         let diagnostic_tabs = div().flex().gap_1().children(
             [(2, "Devices"), (3, "Logs"), (4, "Test")]
                 .into_iter()
@@ -111,15 +99,15 @@ impl Render for SettingsView {
                     icon::Status::Connecting=>if snapshot.phase==Phase::Stopping {"Disconnecting…"}else if snapshot.phase==Phase::Connecting {"Connecting to OBS…"}else{"Waiting for OBS…"},
                 }};
                 div().flex().flex_col().gap_3()
-                    .child(div().flex().items_center().gap_3().p_3().rounded(px(9.)).bg(rgb(0x0F1012)).border_1().border_color(rgb(0x222428))
-                        .child(svg().path("sender.svg").size(px(40.)).flex_shrink_0().text_color(rgb(status.color())))
+                    .child(div().flex().items_center().gap_3()
+                        .child(svg().path("sender.svg").size(px(42.)).flex_shrink_0().text_color(rgb(status.color())))
                         .child(div().flex().flex_col().gap_1().min_w_0()
-                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
                             .child(label(&if needs_server {"Choose an OBS server".into()}else{format!("{}:{}",core.settings.host,core.settings.port)}).text_ellipsis())))
                     .child(div().flex().justify_between().gap_3().text_size(px(12.))
                         .child(label("OBS source"))
                         .child(div().font_family("monospace").text_ellipsis().child(core.settings.name.clone())))
-                    .child(Button::new("connect").primary().w_full().h(px(34.))
+                    .child(Button::new("connect").primary().w_full().h(px(36.))
                         .label(if snapshot.phase==Phase::SettingUp {"Cancel"}else if running {"Disconnect"}else if access {"Allow input & connect"}else if needs_server {"Set up connection"}else{"Connect"})
                         .disabled(snapshot.phase==Phase::Stopping||testing)
                         .on_click(cx.listener(move|this,_,w,cx|{
@@ -133,7 +121,6 @@ impl Render for SettingsView {
                     .into_any_element()
             }
             1=>div().flex().flex_col().gap_3()
-                .child(page_header)
                 .child(div().flex().gap_3()
                     .child(div().flex_1().flex().flex_col().gap_1().child(label("OBS server")).child(Input::new(&self.host).disabled(disabled)))
                     .child(div().w(px(88.)).flex().flex_col().gap_1().child(label("Port")).child(Input::new(&self.port).disabled(disabled))))
@@ -157,13 +144,13 @@ impl Render for SettingsView {
                     .when(self.confirm_remove_access&&snapshot.access_configured,|d|d.child(label("Revoke this account’s keyboard/mouse access. Fedora will ask for approval."))
                         .child(Button::new("remove-access").small().label("Approve removal").disabled(disabled).on_click(cx.listener(|this,_,_,cx|{cx.global::<Core>().worker.as_ref().unwrap().remove_access();this.confirm_remove_access=false;cx.notify()})))))
                 .into_any_element(),
-            2=>div().flex().flex_col().gap_3().child(page_header).child(diagnostic_tabs)
+            2=>div().flex().flex_col().gap_3().child(diagnostic_tabs)
                 .child(div().flex().justify_between().items_center().child(label("Keyboards & mice"))
                     .child(Button::new("refresh").ghost().small().label("Refresh").on_click(|_,_,cx|cx.global::<Core>().worker.as_ref().unwrap().refresh())))
                 .child(div().id("devices-scroll").max_h(px(230.)).overflow_y_scroll().flex().flex_col().gap_1()
                     .children(snapshot.devices.iter().map(|line|div().p_2().rounded_md().bg(rgb(0x0F1012)).text_size(px(11.)).child(line.clone()))))
                 .into_any_element(),
-            4=>div().flex().flex_col().gap_3().child(page_header).child(diagnostic_tabs)
+            4=>div().flex().flex_col().gap_3().child(diagnostic_tabs)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("30-second input test"))
                 .child(label(&test.detail))
                 .child(label("Five-second countdown after local approval, then up to 30 seconds of keyboard/mouse capture. Stop or close this window to cancel."))
@@ -177,21 +164,21 @@ impl Render for SettingsView {
                 .when(test.result.is_some(),|d|d.child(label(&format!("Evidence: {}",test.result.as_deref().unwrap_or_default()))))
                 .when(running,|d|d.child(label("Disconnect before starting a test.")))
                 .into_any_element(),
-            _=>div().flex().flex_col().gap_3().child(page_header).child(diagnostic_tabs)
+            _=>div().flex().flex_col().gap_3().child(diagnostic_tabs)
                 .child(div().flex().justify_between().items_center().child(label("Last 200 messages · no key contents"))
                     .child(Button::new("clear").ghost().small().label("Clear").on_click(|_,_,cx|cx.global::<Core>().worker.as_ref().unwrap().clear())))
                 .child(div().id("log-scroll").h(px(240.)).overflow_y_scroll().flex().flex_col().gap_1().font_family("monospace").text_size(px(11.)).bg(rgb(0x0A0B0D)).p_2().rounded_md()
                     .children(snapshot.logs.iter().map(|line|div().child(line.clone()))))
                 .into_any_element(),
         };
-        div()
+        chrome::corners(div(), window)
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(0x141518))
             .text_color(rgb(0xECEEF1))
             .text_size(px(13.))
-            .child(TitleBar::new().child(header))
+            .child(header)
             .child(
                 div()
                     .id("body")

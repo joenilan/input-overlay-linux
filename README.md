@@ -4,6 +4,8 @@
 
 A small tray client that sends a Linux gaming PC’s keyboard and mouse input to **Input Overlay in OBS on another PC**. It works with native Wayland apps using evdev, reconnects when OBS restarts, and stays in the tray when you close its window.
 
+![Linux sender with rounded window and custom controls](client/gui/preview.png)
+
 This is a personal project, shared as-is. The supported binary targets **Fedora 44 x86_64**; other Linux systems can build from source. No auto-updater, background update checks, or maintenance schedule.
 
 ## Install
@@ -11,7 +13,7 @@ This is a personal project, shared as-is. The supported binary targets **Fedora 
 Get the Fedora RPM from [Releases](https://github.com/joenilan/input-overlay-linux/releases).
 
 ```sh
-sudo dnf install ./input-overlay-sender-0.1.0-1.fc44.x86_64.rpm
+sudo dnf install ./input-overlay-sender-0.1.1-1.fc44.x86_64.rpm
 ```
 
 Open **Input Overlay** from your application menu. Installing the package does not enable capture, login startup, or input permissions.
