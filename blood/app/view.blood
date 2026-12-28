@@ -1,0 +1,334 @@
+namespace overlay
+
+pub const WINDOW_WIDTH: u32 = 460
+
+// Keep the title and actions aligned across pages. The inventory and
+// device picker can scroll without resizing as their contents change.
+pub fn Model.window_height(m: Model) -> u32 {
+    if m.info.open { return 376 }
+    if m.editing { return 292 }
+    if m.phase is .Confirm { return if m.simple_review() { 348 } else { 376 } }
+    if m.compact() { 154 } else { 344 }
+}
+
+priv fn stroke(mut c: ui.canvas.Ctx, x: f32, y: f32, x2: f32, y2: f32, width: f32, color: u32) {
+    c.line(ui.canvas.Pt.new(x,y), ui.canvas.Pt.new(x2,y2), ui.canvas.StrokeStyle {
+        width, ink: plasma.ink(color), caps: ui.CAP_ROUND
+    })
+}
+
+fn status(m: Model) -> str {
+    if m.degraded() {
+        if m.settings.keyboard && m.key_health is .Ready { return "Sending keyboard only" }
+        if m.settings.mouse && m.mouse_health is .Ready { return "Sending mouse only" }
+        return "Waiting for input devices"
+    }
+    match m.phase {
+        .Off => "Disconnected"
+        .Confirm => "Confirm capture"
+        .Countdown => "Test starts in ${m.seconds_left} s"
+        .Opening => "Connecting"
+        .Connected => "Checking devices"
+        .Sending => if m.demo() { "Simulating" } else if m.loopback { "Sending test data" } else if m.settings.full_keyboard { "Sending full keyboard" } else { "Sending input" }
+        .Waiting => "No input access"
+        .Retry => "Waiting for OBS"
+        .Error => "Sender stopped"
+    }
+}
+
+priv fn device(mut v: ui.View<Msg>, key: str, title: str, enabled: bool, count: u64, health: Health, editable: bool, p: plasma.Palette, move action: Msg) {
+    let tile = plasma.card_style(mut v,p)
+    let detail = if !enabled { "Disabled" } else { match health {
+        .Ready => if count == 1 { "1 event" } else { "${count} events" }
+        .Denied => "Access denied"
+        .Review => "Review required"
+        .Missing => "Disconnected"
+    } }
+    v.col(key, ui.Box { w: .Fill, style: tile, pad: ui.Insets.xy(5.0, 2.0) }) { mut v =>
+        plasma.setting_row(mut v, "switch", title, detail, enabled, 46.0, p, move action,
+            if editable { .Enabled } else { .Disabled })
+    }
+}
+
+priv fn dashboard(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let card = plasma.card_style(mut v,p)
+    let plot_width = v.width()-4.0*p.tokens.space.group
+    let normal = plasma.type_style(mut v, 14.0, ui.FACE_MEDIUM, p.text)
+    let quiet = plasma.type_style(mut v, 12.0, ui.FACE_REGULAR, p.muted)
+    let note = plasma.type_style(mut v, 12.0, ui.FACE_REGULAR, if m.notice.len > 0 || !m.demo() { p.warning } else { p.muted })
+    v.col("activity", ui.Box { style: card, pad: ui.Insets.all(p.tokens.space.group) }) { mut v =>
+        plasma.activity(mut v,"chart",status(m),"evt/s",m.history.view_of(),p,plot_width)
+    }
+    let s = m.settings
+    v.row("inputs", ui.Box { gap: 8.0 }) { mut v =>
+        device(mut v, "keys", "Keyboard", s.keyboard, m.keys, m.key_health, m.idle(), p, .Keyboard)
+        device(mut v, "mouse", "Mouse", s.mouse, m.mouse, m.mouse_health, m.idle(), p, .Mouse)
+    }
+    v.row("target", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        // The receiver summary is stable across activity ticks. Include the
+        // actual text and palette in the revision, never the device counters.
+        let revision = ui.Stamp.stamp(((ui.Stamp.stamp(s.host),ui.Stamp.stamp(s.port)),(ui.Stamp.stamp(s.name),s.profile),(p.text,p.muted)))
+        v.col_rev("address", revision, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("host", if s.host.len == 0 { "Set up OBS receiver" } else { "OBS   ${s.host}:${s.port}" }, normal)
+            v.text("profile", "${s.name}   /   Plugin ${s.version()}", quiet)
+        }
+        if m.idle() { plasma.button(mut v, "edit", "Edit", .Normal, p, .Edit) }
+    }
+    plasma.rule(mut v, "sep", p)
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        if m.idle() {
+            if s.host.len == 0 { plasma.button(mut v, "setup", "Set up connection", .Primary, p, .Edit) }
+            else { plasma.button(mut v, "start", if m.demo() { "Start demo" } else if m.loopback { "Connect to local test" } else { "Review devices" }, .Primary, p, .Start) }
+        } else {
+            let label = if m.demo() { "Stop demo" } else if m.phase is .Countdown { "Cancel test" } else if m.test_until_ms > 0 { "Stop test" } else { "Disconnect" }
+            plasma.button(mut v, "stop", label, .Danger, p, .Stop)
+            if m.degraded() {
+                v.spacer("gap",.Fixed(10.0),.Fixed(1.0))
+                plasma.button(mut v,"review","Stop and review",.Normal,p,.Review)
+            }
+            if m.can_hide() {
+                v.space()
+                plasma.button(mut v,"hide","Hide to tray",.Normal,p,.Hide)
+            }
+            if m.test_until_ms > 0 {
+                v.space()
+                v.text("timer", if m.phase is .Countdown { "No input sent yet" } else { "Test ends in ${m.seconds_left} s" }, normal)
+            }
+        }
+    }
+    v.text("note", if m.notice.len > 0 { m.notice.clone() } else if m.tray && m.idle() { "Closing hides this window. Use Quit in the tray to exit." }
+        else if m.demo() { "Simulated input only. No capture or network traffic." }
+        else if m.degraded() { "Unencrypted LAN   /   Rechecking reviewed devices only." }
+        else if m.loopback { "Synthetic input only. Local WebSocket receiver." } else { "Unencrypted LAN   /   Closing this window stops capture." }, note)
+}
+
+// The everyday view has one primary action. The chart, input switches,
+// diagnostics and per-session test controls live behind Details.
+priv fn home(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let s = m.settings
+    let fresh = m.live && s.host.len == 0
+    let title = plasma.type_style(mut v,16.0,ui.FACE_MEDIUM,p.text)
+    let quiet = plasma.type_style(mut v,12.0,ui.FACE_REGULAR,if m.notice.len > 0 || m.degraded() { p.warning } else { p.muted })
+    let tone = if m.degraded() { p.warning } else if m.phase is .Sending { p.success } else if m.phase is .Off { p.muted } else { p.warning }
+    if fresh {
+        v.row("setup",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("label","OBS PC",title)
+            let field = plasma.field_style(mut v,p)
+            v.field("address","Private IP address",m.address,ui.FieldSpec { style: field, h: .Fixed(34.0) },{ move x => .Address(move x) })
+        }
+    } else {
+        let card = plasma.card_style(mut v,p)
+        v.row("receiver",ui.Box { style: card, pad: ui.Insets.xy(9.0,5.0), align: .Center, gap: 8.0 }) { mut v =>
+            v.text("host",if m.demo() { "Offline demo" } else { "${s.host}:${s.port}" },title)
+            v.space()
+            plasma.status(mut v,"status",status(m),tone)
+        }
+    }
+    v.row("actions",ui.Box {}) { mut v =>
+        let primary = plasma.ButtonSpec { kind: .Primary, width: .Fill, height: 34.0 }
+        if m.idle() {
+            plasma.button_with(mut v,"start",if m.demo() { "Start demo" } else { "Connect" },primary,p,
+                if m.demo() || m.loopback { .Start } else { .Connect })
+        } else {
+            plasma.button_with(mut v,"stop",if m.demo() { "Stop demo" } else { "Disconnect" },
+                plasma.ButtonSpec { kind: .Danger, width: .Fill, height: 34.0 },p,.Stop)
+        }
+    }
+    let inputs = if !s.keyboard { "Mouse" } else if !s.mouse { "Game keys" } else { "Game keys and mouse" }
+    let note = if m.notice.len > 0 { m.notice.clone() }
+        else if m.demo() { "Simulation only. No input is captured or sent." }
+        else if m.loopback { "Local test with simulated input." }
+        else if fresh { "Enter the address once. You’ll check your devices before sending." }
+        else if m.degraded() { "Open Details to check your devices or change the selection." }
+        else if m.test_until_ms > 0 { "Test ends in ${m.seconds_left} s" }
+        else if m.settings.full_keyboard { "Full keyboard is on. Disconnect before private typing." }
+        else { "${inputs}   ·   Unencrypted LAN connection" }
+    v.text("note",note,quiet)
+}
+
+// The title and mark are the draggable area. Keep these actions separate
+// from capture and navigation so they work on any page.
+priv fn window_buttons(mut v: ui.View<Msg>, p: plasma.Palette) {
+    let line = v.style(ui.Style { bg: .Some(plasma.ink(p.border)) })
+    v.rect("divider",ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: line })
+    v.row("window",ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for close in [false,true] {
+            let style = v.style(ui.Style {
+                color: .Some(plasma.ink(p.text)), radius: 5.0,
+                hover_bg: .Some(plasma.ink(if close { p.danger_fill } else { p.hover })),
+                pressed_border: .Some(plasma.ink(p.focus)), border_w: 1.0,
+                font: ui.Font.aligned(18.0,ui.FACE_MEDIUM,.Center),
+                pad: ui.Insets.xy(0.0,1.0)
+            })
+            v.button_box(if close { "close" } else { "minimize" }, if close { "×" } else { "−" },
+                .Fixed(28.0), .Fixed(26.0), style, if close { .CloseWindow } else { .MinimizeWindow })
+            v.describe(0,if close { "Close window" } else { "Minimize window" })
+        }
+    }
+}
+
+pub fn draw(m: Model, mut v: ui.View<Msg>) {
+    let theme = plasma.Theme {
+        mode: if m.light { .Light } else { .Dark }
+        density: if m.compact() { .Compact } else { .Regular }
+    }
+    let p = theme.palette()
+    v.stack("shell",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let root = v.style(ui.Style { bg: .Some(plasma.ink(p.background)), pad: ui.Insets.all(p.tokens.space.group), border: .Some(plasma.ink(p.outline)), border_w: 1.0 })
+        v.col("root", ui.Box { h: .Fill, style: root, gap: p.tokens.space.inline_gap }) { mut v =>
+            let header = ui.Stamp.stamp(((m.light,m.live,m.loopback),(m.info.open,m.editing,m.phase is .Confirm),(m.details,m.idle(),m.can_hide())))
+            v.row_rev("header",header,ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let title = plasma.type_style(mut v, 17.0, ui.FACE_SEMIBOLD, p.text)
+                v.canvas_static("mark", ui.Size { w: 28.0, h: 26.0 }) { mut c =>
+                    stroke(mut c, 4.0, 12.0, 4.0, 20.0, 5.0, p.accent)
+                    stroke(mut c, 13.0, 5.0, 13.0, 20.0, 5.0, p.accent)
+                    stroke(mut c, 22.0, 9.0, 22.0, 16.0, 5.0, p.success)
+                }
+                v.text("title", if m.info.open { "Diagnostics" } else { "Input Overlay" }, title)
+                v.describe_heading()
+                v.space()
+                let small = plasma.ButtonSpec { height: 24.0, kind: .Quiet }
+                if m.compact() {
+                    if m.idle() { plasma.button_with(mut v,"edit","Settings",small,p,.Edit) }
+                    else if m.can_hide() { plasma.button_with(mut v,"hide","Hide to tray",small,p,.Hide) }
+                    plasma.button_with(mut v,"details","Details",small,p,.Details)
+                } else {
+                    if m.details && !m.editing && !m.info.open && !(m.phase is .Confirm) {
+                        plasma.button_with(mut v,"details","Back",small,p,.Details)
+                        plasma.button_with(mut v,"diagnostics","Diagnostics",plasma.ButtonSpec { height: 24.0 },p,.Diagnostics)
+                    } else {
+                        plasma.status(mut v,"mode",if m.demo() { "Demo" } else if m.loopback { "Loopback" } else { "Live LAN" },if m.demo() { p.accent } else { p.warning })
+                    }
+                }
+                window_buttons(mut v,p)
+            }
+            if m.info.open { diagnostics(m,mut v,p) } else if m.editing { settings(m, mut v, p) } else if m.phase is .Confirm { confirm(m, mut v, p) } else if m.compact() { home(m,mut v,p) } else { dashboard(m, mut v, p) }
+        }
+        if !(m.consent is .None) {
+            let timed = m.consent is .Timed
+            let target = "${m.settings.host}:${m.settings.port}"
+            let detail = if m.loopback { "Only simulated controls will go to ${target}." }
+                else if m.settings.full_keyboard { "All supported keys go to ${target} unencrypted. Typing can be reconstructed. Stop before private input." }
+                else { "Input goes to ${target} unencrypted. Stop before typing private information." }
+            plasma.confirmation(mut v,"warning",plasma.Confirmation {
+                title: if timed { "Start a 30-second test?" } else if m.loopback { "Send synthetic input?" } else { "Send input until stopped?" },
+                detail, action: if timed { "Start test" } else if m.loopback { "Send test" } else { "Send input" },
+                button: plasma.ButtonSpec { kind: .Warning }
+            },p,.Cancel,.Approve)
+        }
+    }
+}
+
+priv fn settings(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let quiet = plasma.type_style(mut v, 13.0, ui.FACE_MEDIUM, p.text)
+    let note = plasma.type_style(mut v, 12.0, ui.FACE_REGULAR, if m.notice.len > 0 { p.warning } else { p.muted })
+    let s = m.draft
+    // Plasma 0.2.0 field fixes the editor key to "input". Keep the original
+    // focus paths and use each visible label as its accessible name.
+    let field = ui.FieldSpec { style: plasma.field_style(mut v,p), h: .Fixed(if p.density is .Compact { 26.0 } else { 30.0 }) }
+    v.row("endpoint", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("ip", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("label", "OBS PC address", quiet)
+            v.field("addr", "OBS PC address", s.host, field, { move x => .Host(move x) })
+        }
+        v.col("port", ui.Box { w: .Fixed(104.0), gap: 4.0 }) { mut v =>
+            v.text("label", "Port", quiet)
+            v.field("number", "Port", s.port, field, { move x => .Port(move x) })
+        }
+    }
+    v.col("client", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("label", "Sending PC name", quiet)
+        v.field("name", "Sending PC name", s.name, field, { move x => .Name(move x) })
+    }
+    v.col("version", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("label", "Input Overlay plugin on the OBS PC", quiet)
+        plasma.segments(mut v,"profiles",["5.0.6","5.1.0","5.1.1–5.1.3"],s.profile.to_u64(),p,
+            { i => .Profile(i.to_u32()) })
+    }
+    v.text("help", if m.notice.len > 0 { m.notice.clone() } else if m.live && !m.loopback { "In OBS, choose this PC under Properties / Input source." } else { "These settings apply to this window only." }, note)
+    plasma.rule(mut v, "sep", p)
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        if m.live && !m.loopback { plasma.button(mut v,"forget","Forget devices",.Quiet,p,.Forget) }
+        v.space()
+        plasma.button(mut v, "back", "Cancel", .Normal, p, .Cancel)
+        plasma.button(mut v, "save", "Apply", .Primary, p, .Save)
+    }
+}
+
+priv fn confirm(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let heading = plasma.type_style(mut v, 19.0, ui.FACE_SEMIBOLD, p.text)
+    let normal = plasma.type_style(mut v, 13.0, ui.FACE_MEDIUM, p.text)
+    let s = m.settings
+    v.col("destination",ui.Box { gap: 5.0 }) { mut v =>
+        v.text("question",if m.loopback { "Review local test" } else { "Review devices" },heading)
+        v.text("receiver",if m.simple_review() { "OBS PC   ${s.host}:${s.port}" } else { "${s.host}:${s.port}   /   ${s.name}   /   ${s.version()}" },normal)
+    }
+    let rev = m.picker.revision
+    let open = m.picker.open
+    let keys = m.picker.keys
+    let label = plasma.type_style(mut v,12.0,ui.FACE_MEDIUM,p.muted)
+    v.scroll("devices",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if m.loopback {
+            plasma.notice(mut v,"scope","Local simulation","No physical devices are read.",.Warning,p)
+        } else {
+            if s.keyboard && (!open || keys) {
+                v.text("keyboard",access_label("Keyboard",m.keyboards.view_of(),m.key_index),label)
+                plasma.search_select(mut v,"kbd","Keyboard",m.picker.keyboards.view_of(),m.key_index,
+                    open,m.picker.search,p,{ ev => .Choose(true,rev,ev) },{ move text => .Query(true,rev,move text) })
+            }
+            if s.mouse && (!open || !keys) {
+                v.text("mouse",access_label("Mouse",m.mice.view_of(),m.mouse_index),label)
+                plasma.search_select(mut v,"ptr","Mouse",m.picker.mice.view_of(),m.mouse_index,
+                    open,m.picker.search,p,{ ev => .Choose(false,rev,ev) },{ move text => .Query(false,rev,move text) })
+            }
+            if s.keyboard && !open && !m.simple_review() {
+                plasma.checkbox(mut v,"coverage","Full keyboard for this session",s.full_keyboard,p,.FullKeyboard)
+            }
+        }
+    }
+    if open {
+        v.text("hint","Enter selects a device. Escape keeps your choice.",label)
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            plasma.button(mut v,"refresh","Refresh",.Normal,p,.Refresh)
+            v.space()
+            plasma.button(mut v,"close","Back",.Normal,p,.Choose(keys,rev,.Close))
+        }
+        return
+    }
+    if m.simple_review() {
+        let missing = !m.devices_ready() || m.denied()
+        let summary = if !m.devices_ready() { "Choose the device above or turn off that input in Details." }
+            else if m.denied() { "Choose a readable device or turn off that input in Details." }
+            else if !s.keyboard { "Mouse only. Disconnect to stop sharing." }
+            else if !s.mouse { "Game keys only. Disconnect before private typing." }
+            else { "Game keys and mouse. Disconnect before private typing." }
+        plasma.notice(mut v,"privacy",if !m.devices_ready() { "Check device selection" } else if missing { "Check input access" } else { "Unencrypted input" },summary,.Warning,p)
+        let duplicate = (s.keyboard && m.key_index < m.keyboards.len() && m.keyboards[m.key_index].pinned_only)
+            || (s.mouse && m.mouse_index < m.mice.len() && m.mice[m.mouse_index].pinned_only)
+        v.text("remember",if missing { "Cancel to return to Details." } else if duplicate { "Matching devices need review each time." }
+            else { "Connect remembers these devices for this PC." },normal)
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            plasma.button(mut v,"refresh","Refresh",.Normal,p,.Refresh)
+            v.space()
+            plasma.button(mut v,"back","Cancel",.Normal,p,.Cancel)
+            plasma.button_with(mut v,"yes","Connect",plasma.ButtonSpec { kind: .Primary, disabled: missing },p,.Remember(rev))
+        }
+        return
+    }
+    let detail = if m.loopback { "The timed test stops automatically after 30 seconds." }
+        else if !m.devices_ready() { "Refresh and select each missing device." }
+        else if m.denied() { "Unreadable devices will start if access returns. See Diagnostics." }
+        else if s.full_keyboard { "Full keyboard includes typing. Stop before private input." }
+        else if s.keyboard { "Game controls only. Stop before private input." }
+        else { "Mouse only. Network retries are automatic." }
+    plasma.notice(mut v,"privacy",if m.loopback { "Synthetic input only" } else { "Unencrypted input" },detail,.Warning,p)
+    v.text("timer","Test waits 5 s, then runs for 30 s. Close at any time.",normal)
+    v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+        if !m.loopback { plasma.button(mut v,"refresh","Refresh",.Normal,p,.Refresh) }
+        v.space()
+        plasma.button(mut v,"back","Cancel",.Normal,p,.Cancel)
+        plasma.button_with(mut v,"timed","Test 30 s",plasma.ButtonSpec { disabled: !m.devices_ready() },p,.TimedTest)
+        plasma.button_with(mut v,"yes",if m.loopback { "Send test" } else { "Send input" },
+            plasma.ButtonSpec { kind: .Warning, disabled: !m.devices_ready() },p,.Start)
+    }
+}

@@ -1,0 +1,89 @@
+namespace overlay
+
+/// Read the original receiver only when Blood has no settings of its own.
+fn config_root() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some(dir.clone()) }
+    let home = std.sys.Env.var_non_empty("HOME")?
+    .Some("${home}/.config")
+}
+
+fn config_dir() -> Option<str> needs { std.sys.Env } {
+    let dir = config_root()?
+    .Some("${dir}/input-overlay-blood")
+}
+
+@derive(std.Json)
+struct OriginalReceiver {
+    host: str
+    @std.Json(default: true) port: Option<str>
+    @std.Json(default: true) name: Option<str>
+    @std.Json(default: true) keyboard: Option<bool>
+    @std.Json(default: true) mouse: Option<bool>
+    @std.Json(default: true) protocol: Option<str>
+}
+
+fn original_receiver(text: str) -> Option<Settings> {
+    if text.len > 32768 { return .None }
+    let old = try { std.json.decode<OriginalReceiver>(text)? } catch { std.json.Bad { .. } => return .None }
+    let profile: u32 = match (old.protocol ?? "legacy") {
+        "legacy" => 0, "current" => 1, "modern" => 2, _ => return .None
+    }
+    let s = Settings { host: old.host.trim().clone(), port: old.port ?? "16899", name: (old.name ?? "linux-gaming").trim().clone(),
+        profile, keyboard: old.keyboard ?? true, mouse: old.mouse ?? true }
+    if s.issue().len > 0 { return .None }
+    .Some(move s)
+}
+
+pub fn Settings.encode(s: Settings) -> str {
+    let devices = if !s.mouse { "keys" } else if !s.keyboard { "mouse" } else { "both" }
+    "${s.host}|${s.port}|${s.name}|${s.protocol()}|${devices}"
+}
+
+pub fn parse_settings(text: str) -> Option<Settings> {
+    if text.len > 128 { return .None }
+    let parts = std.text.split(text,"|")
+    if parts.len() != 5 && !(parts.len() == 6 && parts[5] == "v2") { return .None }
+    let profile: u32 = match parts[3] { "legacy" => 0, "current" => 1, "modern" => 2, _ => return .None }
+    if parts[4] != "keys" && parts[4] != "mouse" && parts[4] != "both" { return .None }
+    let s = Settings { host: parts[0].clone(), port: parts[1].clone(), name: parts[2].clone(),
+        profile, keyboard: parts[4] != "mouse", mouse: parts[4] != "keys" }
+    if s.issue().len > 0 { return .None }
+    .Some(move s)
+}
+
+// Older Blood builds saved their defaults even when the original sender
+// already had a working PC name and packet format for this exact endpoint.
+// Preserve the selected inputs. A subsequent Apply or review is authoritative.
+fn reconcile_receiver(text: str, original: str) -> Option<Settings> {
+    let current = parse_settings(text)?
+    if text == current.saved_receiver() { return .Some(move current) }
+    if original_receiver(original) is .Some(old) {
+        if current.host == old.host && current.port == old.port
+            && (current.name == "linux-gaming" || current.name == old.name) {
+            current.name = old.name.clone()
+            current.profile = old.profile
+        }
+    }
+    .Some(move current)
+}
+
+fn Settings.saved_receiver(s: Settings) -> str { "${s.encode()}|v2" }
+
+fn load_settings() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()?
+    let current: Option<str> = try std.sys.Fs.read_text("${dir}/receiver")
+    if current is .Some(text) && std.text.ends_with(text,"|v2") { return parse_settings(text) }
+    let root = config_root()?
+    let original = std.sys.Fs.read_text("${root}/input-overlay-sender/settings.json") ?? ""
+    if current is .Some(text) { return reconcile_receiver(text,original) }
+    original_receiver(original)
+}
+
+fn save_settings(s: Settings) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = config_dir() else { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("${dir}/receiver",std.bytes.of_str(s.saved_receiver()).view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

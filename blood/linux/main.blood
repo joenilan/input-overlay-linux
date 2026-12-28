@@ -1,0 +1,122 @@
+namespace desktop
+
+const QUIT: u32 = 32
+const READY: u32 = 256
+const PENDING: u32 = 512
+const LOST: u32 = 1024
+
+pub extern service WindowActions {
+    fn minimize(host: u64) = "blood_linux_minimize"
+}
+
+pub extern service TrayHost {
+    fn open() -> i32 = "overlay_tray_open"
+    fn pump() -> u32 = "overlay_tray_pump"
+    fn publish(state: u32, running: u32, text: [u8]) = "overlay_tray_publish"
+    fn close() = "overlay_tray_close"
+}
+
+fn unwatch(move watch: Option<ui.FdWake>) needs { ui.WindowHost } {
+    if move watch is .Some(w) { w.close() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc, TrayHost, WindowActions } {
+        let a = overlay.App.open()
+        let height = a.model.window_height()
+        let (w,h) = (overlay.WINDOW_WIDTH.to_f32(), height.to_f32())
+        let window = ui.Window.open(w, h, "Input Overlay", if a.model.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, ui.SurfaceMode.Standard {})
+        if !window.is_open() { overlay.App.close(move a); return 2 }
+        defer window.close()
+        let _ = window.set_min_size(w, h)
+        let scene = ui.Scene.new<overlay.Msg>(w, h)
+        let ev = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+        let active = false
+        let hidden = false
+        let bus = TrayHost.open()
+        let watch = window.watch_fd(bus)
+        let publish = true
+        scene.invalidate()
+        loop {
+            // Linux StatusNotifierItem + DBusMenu. Bit assignments in tray.c.
+            // Only a registered item with a live host permits hiding.
+            let flags = TrayHost.pump()
+            if (flags & QUIT) != 0 { break }
+            if (flags & LOST) != 0 {
+                unwatch(std.mem.replace(mut watch,.None))
+                TrayHost.close()
+                bus = -1
+            }
+            let ready = (flags & READY) != 0
+            let show = (flags & (overlay.TRAY_SHOW | overlay.TRAY_CONNECT | overlay.TRAY_DIAGNOSTICS)) != 0
+            if ready != a.model.tray || show || (flags & overlay.TRAY_STOP) != 0 {
+                if a.model.handle_tray(ready,flags) {
+                    if !hidden { scene.invalidate() }
+                    publish = true
+                }
+            }
+            if hidden && (show || !ready) {
+                if ui.WindowHost.set_visible(window.host_handle(),1) == 0 { break }
+                hidden = false
+                scene.invalidate()
+            }
+            if a.model.hide {
+                a.model.hide = false
+                if !show && !hidden && a.model.can_hide() {
+                    if ui.WindowHost.set_visible(window.host_handle(),0) == 0 { break }
+                    hidden = true
+                }
+            }
+            if a.service() {
+                if !hidden { scene.invalidate() }
+                publish = true
+            }
+            if !hidden {
+                let next_height = a.model.window_height()
+                if height != next_height {
+                    height = next_height
+                    let _ = window.set_min_size(w,height.to_f32())
+                    window.set_logical_size(overlay.WINDOW_WIDTH,height)
+                    // Wayland can accept a new buffer size without echoing a
+                    // resize event. Update the layout in the same turn.
+                    scene.input_with(mut a.model, .Resize { width: w, height: height.to_f32() },
+                        { m, mut v => overlay.draw(m, mut v) },
+                        { mut m, move msg, move cmds => overlay.on(mut m, move msg, move cmds) })
+                    scene.invalidate()
+                }
+                let kind = scene.step_host_with(a.model, mut window, { m, mut v => overlay.draw(m, mut v) })
+                let next = scene.wants_frame()
+                if !(kind is .Idle) || window.has_pending_submit() || next != active {
+                    active = next
+                    let _ = window.present(mut scene, kind, active)
+                    publish = true
+                }
+            }
+            if publish && bus >= 0 {
+                let bytes = std.bytes.of_str(a.model.tray_text())
+                TrayHost.publish(a.model.tray_color(),if a.model.running() { 1 } else { 0 },bytes.view_of())
+                publish = false
+            }
+            let wait = a.wait_ms(window)
+            // Preserve the previous fallback if a tray watch cannot wake us.
+            let armed = if watch is .Some(wake) { wake.rearm() } else { false }
+            if bus >= 0 && !armed { wait = std.num.min<u64>(wait,1000) }
+            if (flags & PENDING) != 0 { wait = std.num.min<u64>(wait,5) }
+            let open = window.poll_inputs_with(wait, mut ev, mut scene, mut a.model, ui.OutlineText {},
+                { m, mut v => overlay.draw(m, mut v) },
+                { mut m, move msg, move cmds => overlay.on(mut m, move msg, move cmds) })
+            let action = std.mem.replace(mut a.model.window_action,.None)
+            if action is .Minimize && open && !hidden { WindowActions.minimize(window.host_handle()) }
+            if !open || action is .Close {
+                // A close during capture always stops it. Continuing in the
+                // background requires the explicit Hide to tray button.
+                if hidden || !a.model.idle() || !a.model.can_hide() { break }
+                a.model.hide = true
+            }
+        }
+        unwatch(move watch)
+        TrayHost.close()
+        overlay.App.close(move a)
+    }
+    0
+}

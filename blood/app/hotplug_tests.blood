@@ -1,0 +1,118 @@
+namespace overlay
+
+fn fixture(node: str, generation: str, serial: str) -> Device {
+    Device { path: node.clone(), title: "Same name  /  ${node}", generation: generation.clone(),
+        hardware: Hardware { model: "usb/vendor/product/version", unique: serial.clone(), function: "input0" } }
+}
+
+test "generation reuse and same names never authorize a different device" {
+    let reviewed = fixture("event7","101","A")
+    let replacement = fixture("event7","102","B")
+    let returned = fixture("event30","103","A")
+    assert locate(reviewed,[]) is .Missing
+    assert locate(reviewed,[replacement.clone()]) is .Review
+    assert locate(reviewed,[replacement.clone(),returned.clone()]) is .Found(1)
+    assert locate(reviewed,[returned.clone(),replacement]) is .Found(0)
+    let wrong = returned.clone()
+    wrong.hardware.function = "input1"
+    assert !(locate(reviewed,[wrong]) is .Found)
+    wrong = returned.clone()
+    wrong.hardware.model = "other"
+    assert !(locate(reviewed,[wrong]) is .Found)
+}
+
+test "weak identifiers permit the reviewed generation only" {
+    for serial in ["","0","00:00:00:00:00:00","unknown"] {
+        let reviewed = fixture("event7","101",serial)
+        assert locate(reviewed,[reviewed.clone()]) is .Found(0)
+        assert locate(reviewed,[fixture("event7","102",serial)]) is .Review
+    }
+}
+
+test "aliases collapse but an ambiguous serial never silently chooses another node" {
+    let a = fixture("event1","10","A")
+    let b = fixture("event2","11","A")
+    let list: Vec<Device> = []
+    insert_device(mut list,a.clone())
+    insert_device(mut list,a.clone())
+    assert list.len() == 1
+    insert_device(mut list,b.clone())
+    assert list.len() == 2
+    assert locate(list[0],list.view_of()) is .Found(0)
+    assert locate(list[0],[b]) is .Review
+    let old = fixture("event3","9","A")
+    assert locate(old,list.view_of()) is .Review
+}
+
+test "lost-device releases leave unrelated holds and counters intact in every profile" {
+    for profile in 0..3u32 {
+        let cfg = Settings { profile }
+        let input = Input {}
+        let packet = header("test")
+        input.event(mut packet,cfg,1,42,1,1)
+        input.event(mut packet,cfg,1,272,1,2)
+        input.event(mut packet,cfg,2,0,2,3)
+        let before = packet.len()
+        let size: u64 = if profile == 0 { 41 } else if profile == 1 { 33 } else { 25 }
+        input.release_device(mut packet,cfg,true,4)
+        assert packet.len() == before+size && !input.held[42] && input.held[272] && input.moved
+        input.release_device(mut packet,cfg,true,5)
+        assert packet.len() == before+size
+        input.release_device(mut packet,cfg,false,6)
+        assert packet.len() == before+2*size && !input.held[272] && !input.moved
+        assert input.keys == 1 && input.mouse == 1
+    }
+}
+
+test "missing device wake respects the scan interval, timed stop and active socket" {
+    provide { ui.WindowHost, std.os.Libc } {
+        let l = Link { rescan: 1800, report: 1900, ping: 5000 }
+        let m = Model { live: true, phase: .Sending, key_health: .Missing }
+        assert l.timeout(m,1000,true) == 800
+        assert l.timeout(m,1801,true) == 0
+        m.test_until_ms = 1003
+        m.seconds_left = 1
+        assert l.timeout(m,1000,true) == 3
+        m.advance_test(1003)
+        assert m.idle() && !m.degraded()
+        release(move l)
+    }
+}
+
+test "stop and review drops consent and the timed budget but keeps the receiver" {
+    let m = Model { live: true, phase: .Sending, test_until_ms: 31000, seconds_left: 30,
+        settings: Settings { host: "127.0.0.1", port: "12678", profile: 2, mouse: false } }
+    m.keyboards.push(fixture("event7","100",""))
+    m.update(.Review)
+    assert m.phase is .Sending && !m.degraded()
+    m.key_health = .Review
+    m.update(.Review)
+    assert m.phase is .Confirm && m.consent is .None && !m.degraded()
+    assert m.test_until_ms == 0 && m.seconds_left == 0
+    assert m.settings.host == "127.0.0.1" && m.settings.port == "12678"
+    assert m.settings.profile == 2 && !m.settings.mouse
+    m.update(.Approve)
+    assert m.phase is .Confirm
+    m.update(.TimedTest)
+    assert m.phase is .Confirm && m.consent is .Timed
+    m.update(.Approve)
+    assert m.phase is .Countdown
+}
+
+test "only numeric kernel event nodes can enter the inventory" {
+    for invalid in ["","event","event-1","event2/..","../event0","mouse1","event0.bak"] {
+        assert !node_name(invalid)
+    }
+    assert node_name("event0") && node_name("event123")
+}
+
+test "a collision seen on any rescan pins the reviewed generation even before an open" {
+    let selected = fixture("event7","101","A")
+    let twin = fixture("event8","102","A")
+    let inventory: Vec<Device> = []
+    insert_device(mut inventory,selected.clone())
+    insert_device(mut inventory,twin.clone())
+    selected.remember_collision(inventory.view_of())
+    assert locate(selected,inventory.view_of()) is .Found(0)
+    assert locate(selected,[twin]) is .Review
+}

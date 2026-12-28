@@ -1,0 +1,267 @@
+namespace overlay
+
+@derive(Copy, Eq)
+pub enum Phase { Off, Confirm, Countdown, Opening, Connected, Sending, Waiting, Retry, Error }
+
+@derive(Copy, Eq)
+pub enum Consent { None, Timed, Continuous }
+
+@derive(Copy)
+pub enum WindowAction { None, Minimize, Close }
+
+pub enum Msg {
+    MinimizeWindow, CloseWindow,
+    Details, Address(str), Connect, Remember(u64), Forget,
+    Diagnostics, RefreshInfo, Back, Tab(u64), Clear, Hide,
+    Tick, Start, Review, Refresh, TimedTest, Cancel, Stop, Edit, Save, Keyboard, Mouse, FullKeyboard, Approve,
+    Choose(bool,u64,plasma.SelectEvent), Query(bool,u64,str),
+    Host(str), Port(str), Name(str), Profile(u32)
+}
+
+pub struct Settings {
+    host: str = "192.168.1.42"
+    port: str = "16899"
+    name: str = "linux-gaming"
+    profile: u32 = 0
+    full_keyboard: bool = false
+    keyboard: bool = true
+    mouse: bool = true
+}
+
+pub fn Settings.protocol(s: Settings) -> str {
+    if s.profile == 0 { "legacy" } else if s.profile == 1 { "current" } else { "modern" }
+}
+
+pub fn Settings.version(s: Settings) -> str {
+    if s.profile == 0 { "5.0.6" } else if s.profile == 1 { "5.1.0" } else { "5.1.1–5.1.3" }
+}
+
+fn decimal(s: str) -> u64 {
+    if s.len == 0 || s.len > 5 || (s.len > 1 && s.byte(0) == 48) { return 999999 }
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if !std.text.is_ascii_digit(b) { return 999999 }
+        n = n * 10 + b.to_u64() - 48
+    }
+    n
+}
+
+pub fn Settings.issue(s: Settings) -> str {
+    let ip = std.text.split(s.host, ".")
+    if ip.len() != 4 { return "Enter the OBS PC’s private IPv4 address." }
+    for part in ip { if decimal(part) > 255 { return "Check all four numbers in the IPv4 address." } }
+    let b = decimal(ip[1])
+    if !(ip[0] == "10" || (ip[0] == "192" && b == 168) || (ip[0] == "172" && b >= 16 && b <= 31) || ip[0] == "127") {
+        return "Use a private LAN or loopback address."
+    }
+    if decimal(s.port) < 1 || decimal(s.port) > 65535 { return "Choose a port from 1 to 65535." }
+    if s.name.len < 1 || s.name.len > 24 { return "Use 1 to 24 characters for the sending PC name." }
+    for b in std.bytes.of_str(s.name) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return "Use letters, numbers, hyphens or underscores." }
+    }
+    if !s.keyboard && !s.mouse { return "Select an input first." }
+    ""
+}
+
+pub struct Model {
+    window_action: WindowAction = .None
+    details: bool = false
+    address: str = ""
+    info: Diagnostics = Diagnostics {}
+    tray: bool = false
+    hide: bool = false
+    light: bool = false
+    picker: DevicePicker = DevicePicker {}
+    live: bool = false
+    loopback: bool = false
+    keyboards: Vec<Device> = []
+    mice: Vec<Device> = []
+    key_health: Health = .Ready
+    mouse_health: Health = .Ready
+    key_index: u64 = 0
+    mouse_index: u64 = 0
+    settings: Settings = Settings {}
+    draft: Settings = Settings {}
+    editing: bool = false
+    phase: Phase = .Off
+    consent: Consent = .None
+    notice: str = ""
+    ticks: u64 = 0
+    keys: u64 = 0
+    mouse: u64 = 0
+    rate: u64 = 0
+    history: Vec<u64> = Vec.new()
+    test_until_ms: u64 = 0
+    seconds_left: u64 = 0
+}
+
+pub fn Model.demo(m: Model) -> bool { !m.live }
+pub fn Model.idle(m: Model) -> bool { m.phase is .Off || m.phase is .Error }
+
+/// Check the monotonic deadline before any dial, retry or device read.
+/// One budget covers the whole test, including time spent connecting.
+pub fn Model.advance_test(mut m: Model, now_ms: u64) {
+    if m.phase is .Countdown && m.test_until_ms == 0 {
+        m.test_until_ms = now_ms + 35000
+    }
+    if m.test_until_ms == 0 { return }
+    if now_ms >= m.test_until_ms {
+        m.update(.Stop)
+        m.notice = "Test ended. Disconnected."
+        return
+    }
+    let left = m.test_until_ms - now_ms
+    if m.phase is .Countdown && left <= 30000 { m.phase = .Opening }
+    let remaining = if m.phase is .Countdown { left - 30000 } else { left }
+    m.seconds_left = (remaining + 999) / 1000
+}
+
+pub fn Model.sample(mut m: Model, keys: u64, mouse: u64) {
+    let old = m.keys + m.mouse
+    m.keys = keys
+    m.mouse = mouse
+    m.rate = if keys + mouse >= old { keys + mouse - old } else { 0 }
+    if m.history.len() >= 40 { let _ = m.history.remove(0) ?? 0 }
+    m.history.push(m.rate)
+}
+
+pub fn Model.simulate(mut m: Model) {
+    let i = m.ticks
+    let k = if m.settings.keyboard { (i * 7 + 3) % 12 } else { 0 }
+    let p = if m.settings.mouse { (i * 31 + i * i * 7) % 97 } else { 0 }
+    m.sample(m.keys + k, m.mouse + p)
+}
+
+pub fn Model.update(mut m: Model, move msg: Msg) {
+    if msg is .CloseWindow { m.window_action = .Close; return }
+    if msg is .MinimizeWindow {
+        if !(m.window_action is .Close) { m.window_action = .Minimize }
+        return
+    }
+    if msg is .Tick {
+        m.ticks += 1
+        if m.demo() && m.phase is .Sending { m.simulate() }
+        return
+    }
+    if m.info.open {
+        if msg is .Back { m.info.open = false }
+        if msg is .Tab(i) && i < 3 { m.info.tab = i }
+        if msg is .Clear && m.info.tab == 2 { m.info.lines.clear() }
+        if !(msg is .Stop) || !m.running() { return }
+    }
+    if msg is .Details && m.consent is .None && !m.editing && !(m.phase is .Confirm) {
+        m.details = !m.details
+        return
+    }
+    if msg is .Address(value) && m.compact() && m.idle() && m.settings.host.len == 0 {
+        m.address = value.clone()
+        m.notice = ""
+        return
+    }
+    if msg is .Diagnostics {
+        if m.consent is .None && !m.editing && !(m.phase is .Confirm) {
+            m.info.open = true
+            m.info.tab = 0
+        }
+        return
+    }
+    if msg is .Hide {
+        m.hide = m.can_hide()
+        return
+    }
+    m.notice = ""
+    let requested = m.consent
+    if !(requested is .None) {
+        if !(msg is .Approve || msg is .Cancel) { return }
+        m.consent = .None
+        if msg is .Cancel { return }
+    } else if msg is .Approve { return }
+    if m.phase is .Confirm {
+        if msg is .Choose(keys,rev,event) { m.choose(keys,rev,event); return }
+        if msg is .Query(keys,rev,text) {
+            if m.picker.active(keys,rev) { m.picker.search.filter(text.clone()) }
+            return
+        }
+        if msg is .Refresh { m.picker.open = false; return }
+        if m.picker.open && !(msg is .Cancel) { return }
+        if msg is .FullKeyboard && m.settings.keyboard && !m.loopback {
+            m.settings.full_keyboard = !m.settings.full_keyboard
+            return
+        }
+    }
+    if msg is .Cancel {
+        m.editing = false
+        if m.phase is .Confirm {
+            m.picker.open = false
+            m.settings.full_keyboard = false
+            m.phase = .Off
+        }
+        return
+    }
+    if m.editing {
+        match move msg {
+            .Host(value) => m.draft.host = move value
+            .Port(value) => m.draft.port = move value
+            .Name(value) => m.draft.name = move value
+            .Profile(p) => if p < 3 { m.draft.profile = p }
+            .Save => {
+                m.notice = m.draft.issue()
+                if m.loopback && m.draft.host != "127.0.0.1" { m.notice = "Test mode only allows 127.0.0.1." }
+                if m.notice.len == 0 { m.settings = m.draft.clone(); m.editing = false; m.phase = .Off }
+            }
+            _ => ()
+        }
+        return
+    }
+    if msg is .Stop || (msg is .Review && m.degraded()) {
+        m.settings.full_keyboard = false
+        m.phase = if msg is .Review { .Confirm } else { .Off }
+        m.key_health = .Ready
+        m.mouse_health = .Ready
+        m.rate = 0
+        m.test_until_ms = 0
+        m.seconds_left = 0
+        return
+    }
+    if !m.idle() && !(m.phase is .Confirm) { return }
+    if msg is .Start || msg is .TimedTest || msg is .Approve {
+        if msg is .Approve && !(m.phase is .Confirm) { return }
+        if msg is .TimedTest && (m.demo() || !(m.phase is .Confirm)) { return }
+        m.notice = m.settings.issue()
+        if m.notice.len > 0 { return }
+        if !m.demo() && !(m.phase is .Confirm) { m.phase = .Confirm; return }
+        if !m.demo() && !m.loopback && !m.devices_ready() { return }
+        if !m.demo() && !(msg is .Approve) {
+            m.consent = if msg is .TimedTest { .Timed } else { .Continuous }
+            return
+        }
+        m.begin(requested)
+        return
+    }
+    if !m.idle() { return }
+    match msg {
+        .Edit => {
+            m.draft = m.settings.clone()
+            if m.draft.host.len == 0 { m.draft.host = m.address.clone() }
+            m.editing = true
+        }
+        .Keyboard => if m.settings.mouse { m.settings.keyboard = !m.settings.keyboard } else { m.notice = "Keep at least one input enabled." }
+        .Mouse => if m.settings.keyboard { m.settings.mouse = !m.settings.mouse } else { m.notice = "Keep at least one input enabled." }
+        _ => ()
+    }
+}
+
+fn Model.begin(mut m: Model, requested: Consent) {
+    m.key_health = .Ready
+    m.mouse_health = .Ready
+    if m.loopback { m.settings.full_keyboard = true }
+    m.info.metrics = Metrics {}
+    m.ticks = 0
+    m.history.clear()
+    m.keys = 0
+    m.mouse = 0
+    m.rate = 0
+
+    m.phase = if requested is .Timed { .Countdown } else if m.demo() { .Sending } else { .Opening }
+    if m.demo() { m.simulate() }
+}

@@ -1,0 +1,199 @@
+namespace overlay
+
+// Never persist or display the kernel's unique identifier. The interface
+// distinguishes multiple event streams on a single composite device.
+@derive(Eq)
+pub struct Hardware {
+    model: str = ""
+    unique: str = ""
+    function: str = ""
+}
+
+fn Hardware.stable(h: Hardware) -> bool {
+    if h.model.len == 0 || h.unique.len == 0 { return false }
+    let value = std.text.ascii_lower_str(h.unique)
+    if value == "unknown" || value == "none" || value == "null" { return false }
+    for b in std.bytes.of_str(value) {
+        if b != 48 && b != 58 && b != 45 && b != 32 { return true }
+    }
+    false
+}
+
+pub struct Device {
+    path: str
+    title: str
+    generation: str = ""
+    hardware: Hardware = Hardware {}
+    readable: bool = false
+    pinned_only: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Health { Ready, Missing, Denied, Review }
+
+@derive(Copy, Eq)
+enum Match { Found(u64), Missing, Review }
+
+fn same_instance(a: Device, b: Device) -> bool {
+    a.generation.len > 0 && a.path == b.path && a.generation == b.generation && a.hardware == b.hardware
+}
+
+/// The exact reviewed instance is safe even without a serial. A new instance
+/// requires exactly one unambiguous stable identity in the same input category.
+fn locate(wanted: Device, devices: [Device]) -> Match {
+    for i in 0..devices.len { if same_instance(wanted,devices[i]) { return .Found(i) } }
+    let found = devices.len
+    let reused = false
+    for i in 0..devices.len {
+        let d = devices[i]
+        if d.path == wanted.path { reused = true }
+        if d.hardware == wanted.hardware {
+            if found < devices.len || d.pinned_only { return .Review }
+            found = i
+        }
+    }
+    if wanted.pinned_only || !wanted.hardware.stable() { return .Review }
+    if found < devices.len { return .Found(found) }
+    if reused { .Review } else { .Missing }
+}
+
+fn Device.remember_collision(mut d: Device, choices: [Device]) {
+    for candidate in choices {
+        if candidate.pinned_only && candidate.hardware == d.hardware {
+            d.pinned_only = true
+            return
+        }
+    }
+}
+
+fn insert_device(mut devices: Vec<Device>, move d: Device) {
+    for prior in devices { if prior.path == d.path { return } }
+    for i in 0..devices.len() {
+        if devices[i].hardware == d.hardware {
+            devices[i].pinned_only = true
+            d.pinned_only = true
+        }
+    }
+    devices.push(move d)
+}
+
+const DEVICE_ROOT: str = "/dev/input"
+const INPUT_CLASS: str = "/sys/class/input"
+const NODE_TYPE: u16 = 0x2000
+
+fn node_name(name: str) -> bool {
+    if !std.text.starts_with(name,"event") || name.len <= 5 { return false }
+    for b in std.bytes.of_str(name[5..name.len]) {
+        if !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+fn attribute(base: str, name: str) -> str needs { std.sys.Fs } {
+    let s = std.sys.Fs.read_text("${base}/${name}") ?? ""
+    s.trim().clone()
+}
+
+fn hardware(base: str) -> Hardware needs { std.sys.Fs } {
+    let bus = attribute(base,"id/bustype")
+    let vendor = attribute(base,"id/vendor")
+    let product = attribute(base,"id/product")
+    let version = attribute(base,"id/version")
+    let phys = attribute(base,"phys")
+    let parts = std.text.split(phys,"/")
+    let function = if parts.len() > 1 { parts[parts.len()-1].clone() } else { phys.clone() }
+    let model = if bus.len == 0 || vendor.len == 0 || product.len == 0 || version.len == 0 { "" } else { "${bus}/${vendor}/${product}/${version}" }
+    Hardware { model, unique: attribute(base,"uniq"), function }
+}
+
+/// Bind the sysfs generation to the actual node. Linux dev_t stores the low
+/// eight minor bits below the major and the other minor bits above it.
+fn generation(node: str, st: std.sys.CStat) -> str needs { std.sys.Fs } {
+    if std.sys.stat_mode(st) & 0xf000 != NODE_TYPE { return "" }
+    let dev = std.sys.stat_rdev(st)
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xfffff000)
+    let minor = (dev & 255) | ((dev >> 12) & 0xffffff00)
+    let base = "${INPUT_CLASS}/${node}"
+    if attribute(base,"dev") != "${major}:${minor}" { return "" }
+    let target = std.sys.Fs.read_link(base) ?? ""
+    if target.len == 0 || std.sys.stat_ino(st) == 0 { return "" }
+    "${std.sys.stat_dev(st)}/${std.sys.stat_ino(st)}/${dev}/${target}"
+}
+
+// Effective R_OK is an advisory snapshot. Opening and generation validation
+// stay behind the capture confirmation, including after permission changes.
+fn read_access(node: str) -> bool needs { std.os.Libc } {
+    let dir = try { std.os.DirFd.open_dir(DEVICE_ROOT)? } catch { std.os.Errno { .. } => return false }
+    let bytes = std.bytes.of_str(node)
+    let ok = dir.access_bytes(bytes.view_of(),4)
+    std.os.DirFd.close_quiet(move dir)
+    ok
+}
+
+fn describe_device(node: str) -> Option<Device> needs { std.os.Libc, std.sys.Fs } {
+    if !node_name(node) { return .None }
+    let path = "${DEVICE_ROOT}/${node}"
+    let st = try { std.os.lstat(path)? } catch { std.os.Errno { .. } => return .None }
+    let stamp = generation(node,st)
+    if stamp.len == 0 { return .None }
+    let base = "${INPUT_CLASS}/${node}/device"
+    let label = device_title(attribute(base,"name"),node)
+    let hw = hardware(base)
+    if generation(node,st) != stamp { return .None }
+    .Some(Device { path, title: label, readable: read_access(node), generation: stamp, hardware: move hw })
+}
+
+struct Inventory {
+    keyboards: Vec<Device> = []
+    mice: Vec<Device> = []
+}
+
+fn inventory() -> Inventory needs { std.os.Libc, std.sys.Fs } {
+    let result = Inventory {}
+    for directory in ["by-id","by-path"] {
+        let root = "${DEVICE_ROOT}/${directory}"
+        let entries = std.sys.Fs.list(root) ?? []
+        for e in entries {
+            let kbd = std.text.ends_with(e.name,"-event-kbd")
+            if !kbd && !std.text.ends_with(e.name,"-event-mouse") { continue }
+            let target = std.sys.Fs.read_link("${root}/${e.name}") ?? ""
+            let parts = std.text.split(target,"/")
+            if parts.len() == 0 { continue }
+            let node = parts[parts.len()-1]
+            if !node_name(node) || target != "../${node}" { continue }
+            let path = "${DEVICE_ROOT}/${node}"
+            let known = false
+            for d in result.keyboards { if d.path == path { known = true } }
+            for d in result.mice { if d.path == path { known = true } }
+            if known { continue }
+            let .Some(device) = describe_device(node) else { continue }
+            if kbd { insert_device(mut result.keyboards,move device) }
+            else { insert_device(mut result.mice,move device) }
+        }
+    }
+    move result
+}
+
+fn verify_open(d: Device, fd: std.os.Fd) -> bool needs { std.os.Libc,std.sys.Fs } {
+    let st = try { fd.fstat()? } catch { std.os.Errno { .. } => return false }
+    let parts = std.text.split(d.path,"/")
+    let node = parts[parts.len()-1]
+    if generation(node,st) != d.generation { return false }
+    let .Some(current) = describe_device(node) else { return false }
+    same_instance(d,current)
+}
+
+fn open_device(d: Device, mut health: Health) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Fs } {
+    health = .Review
+    if d.generation.len == 0 { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = try { std.os.open(d.path,flags,0)? } catch {
+        std.os.Errno { code } => {
+            health = if code == std.os.EACCES || code == std.os.EPERM { .Denied } else { .Missing }
+            return .None
+        }
+    }
+    if !verify_open(d,fd) { std.os.close_quiet(move fd); return .None }
+    health = .Ready
+    .Some(move fd)
+}

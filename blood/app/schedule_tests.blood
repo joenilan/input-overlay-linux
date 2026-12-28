@@ -1,0 +1,41 @@
+namespace overlay
+
+test "late synthetic samples stay on the original grid without bursts" {
+    assert next_due(0,43,100) == 143
+    assert next_due(143,147,100) == 243
+    assert next_due(243,598,100) == 643
+    assert next_due(643,643,100) == 743
+}
+
+test "readiness replaces the fast timer except for connect, write or watch fallback" {
+    provide { ui.WindowHost, std.os.Libc } {
+        let l = Link { next_sample: 200, report: 1000, ping: 5000, deadline: 3000 }
+        let m = Model { live: true, phase: .Sending }
+        assert l.timeout(m,100,true) == 900
+        assert l.timeout(m,100,false) == 5
+        m.loopback = true
+        assert l.timeout(m,100,true) == 100
+        assert l.timeout(m,203,true) == 0
+        m.phase = .Opening
+        l.connecting = true
+        assert l.timeout(m,100,true) == 5
+        l.connecting = false
+        assert l.timeout(m,2999,true) == 1
+        release(move l)
+    }
+}
+
+test "countdown and automatic stop preempt socket waits" {
+    provide { ui.WindowHost, std.os.Libc } {
+        let l = Link { deadline: 40000 }
+        let m = Model { live: true, phase: .Countdown }
+        m.advance_test(100)
+        assert l.timeout(m,1098,true) == 2
+        assert l.timeout(m,1102,true) == 0
+        m.advance_test(35099)
+        m.phase = .Retry
+        assert l.timeout(m,35099,true) == 1
+        assert l.timeout(m,35100,true) == 0
+        release(move l)
+    }
+}

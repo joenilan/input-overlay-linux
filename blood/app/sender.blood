@@ -1,0 +1,214 @@
+namespace overlay
+
+/// The event loop owns every descriptor. No worker process, detached task or callback.
+struct Link {
+    socket: Option<std.os.Fd> = .None
+    keyboard: Option<std.os.Fd> = .None
+    mouse: Option<std.os.Fd> = .None
+    socket_wake: Option<ui.FdWake> = .None
+    key_wake: Option<ui.FdWake> = .None
+    mouse_wake: Option<ui.FdWake> = .None
+    connecting: bool = false
+    ws: http.WsClient = http.WsClient.closed()
+    input: Input = Input {}
+    deadline: u64 = 0
+    report: u64 = 0
+    rescan: u64 = 0
+    next_sample: u64 = 0
+    ping: u64 = 0
+    last_rx: u64 = 0
+}
+
+fn dispose(move fd: Option<std.os.Fd>) needs { std.os.Libc } {
+    match move fd {
+        .Some(f) => std.os.close_quiet(move f)
+        .None => ()
+    }
+}
+
+fn disarm(move wake: Option<ui.FdWake>) needs { ui.WindowHost } {
+    match move wake {
+        .Some(w) => w.close()
+        .None => ()
+    }
+}
+
+fn release(move link: Link) needs { std.os.Libc, ui.WindowHost } {
+    let Link { socket, keyboard, mouse, socket_wake, key_wake, mouse_wake, .. } = move link
+    // A host watch duplicates its fd. Release both before a retry or shutdown.
+    disarm(move key_wake)
+    disarm(move mouse_wake)
+    disarm(move socket_wake)
+    dispose(move keyboard)
+    dispose(move mouse)
+    dispose(move socket)
+}
+
+fn mask_key() -> [u8; 4] needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(4)?
+    if bytes.len() != 4 { fail std.os.Errno { code: std.os.EINVAL } }
+    [bytes[0],bytes[1],bytes[2],bytes[3]]
+}
+
+fn Link.dial(mut l: Link, cfg: Settings, now: u64) -> bool needs { std.sys.Random, std.os.Libc } {
+    let host = "${cfg.host}:${cfg.port}"
+    let addr = try { std.sys.SocketAddr.parse(host)? } catch { std.Malformed { .. } => return false }
+    let raw = std.sys.Random.bytes(16) ?? []
+    if raw.len() != 16 { return false }
+    let nonce = [0u8;16]
+    for i in 0..16u64 { nonce[i] = raw[i] }
+    let .Ok(client) = (try http.WsClient.connect(host, "/", nonce, [], .None, http.WsClientConfig {
+        max_message_bytes: 65536, max_frame_bytes: 65536
+    })) else { return false }
+    l.ws = move client
+    l.deadline = now + 5000
+    l.last_rx = now
+    l.ping = now + 5000
+    let opened = try { std.os.tcp_connect_start(addr)? } catch { std.os.Errno { .. } => return false }
+    match move opened {
+        .Connected(fd) => dispose(std.mem.replace(mut l.socket,.Some(move fd)))
+        .InProgress(fd) => {
+            l.connecting = true
+            dispose(std.mem.replace(mut l.socket,.Some(move fd)))
+        }
+    }
+    true
+}
+
+fn flush(fd: std.os.Fd, mut ws: http.WsClient) -> bool needs { std.os.Libc } {
+    if !ws.has_tx() { return true }
+    let n = try { std.os.send(fd,ws.tx_view())? } catch {
+        std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR
+    }
+    if n == 0 { return false }
+    ws.consume_tx(n)
+    true
+}
+
+fn Link.send(mut l: Link, out: std.bytes.Bytes) -> bool needs { std.sys.Random } {
+    if out.len() <= 64 { return true }
+    if l.ws.tx_view().len + out.len() > 65536 { return false }
+    let key = try { mask_key()? } catch { std.os.Errno { .. } => return false }
+    (try l.ws.send_binary(out.view_of(),key)) is .Ok { .. }
+}
+
+fn Link.step(mut l: Link, mut m: Model, now: u64) -> bool needs { std.os.Libc, std.sys.Random, std.sys.Fs, ui.WindowHost } {
+    let .Some(fd) = l.socket else { return false }
+    if m.phase is .Opening && now >= l.deadline { return false }
+    if l.connecting {
+        let poll = std.os.poll_batch_fd(fd.borrow(),std.os.POLLOUT)
+        let ready = std.os.Libc.poll(mut poll,std.ffi.CNfds.from_u64(1),0) ?? -1
+        if ready == 0 { return true }
+        if ready < 0 { return false }
+        try { std.os.tcp_connect_finish(fd)? } catch { std.os.Errno { .. } => return false }
+        l.connecting = false
+    }
+    if !flush(fd,mut l.ws) { return false }
+    let bytes = [0u8;4096]
+    let n = try { std.os.recv(fd,mut bytes)? } catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN && code != std.os.EINTR { return false }
+            4097u64
+        }
+    }
+    if n == 0 || now > l.last_rx + 16000 { return false }
+    if n <= 4096 {
+        l.last_rx = now
+        let events: Vec<http.WsEvent> = []
+        if (try l.ws.receive(bytes[0..n],mut events)) is .Err { .. } { return false }
+        while l.ws.has_pending_reply() {
+            let key = try { mask_key()? } catch { std.os.Errno { .. } => return false }
+            if !l.ws.encode_next_reply(key) { return false }
+        }
+    }
+    if l.ws.phase() is .Handshaking { return true }
+    if !(l.ws.phase() is .Open) { let _ = flush(fd,mut l.ws); return false }
+    if now >= l.ping {
+        let key = try { mask_key()? } catch { std.os.Errno { .. } => return false }
+        if (try l.ws.send_ping([],key)) is .Err { .. } { return false }
+        l.ping = now + 5000
+    }
+    let cfg = m.settings
+    let out = header(cfg.name)
+    if m.phase is .Opening {
+        l.input.reset(mut out,cfg,true,now)
+        l.report = now + 1000
+        m.phase = .Sending
+        m.notice = ""
+    }
+    if m.loopback && now >= l.next_sample {
+        synthetic(mut l.input,mut out,cfg,now)
+        l.next_sample = next_due(l.next_sample,now,100)
+    }
+    if !m.loopback { l.reconcile(mut m,now) }
+    if l.keyboard is .Some(k) && !drain(k,mut l.input,mut out,cfg,true) {
+        lose_device(mut l.keyboard,mut l.key_wake,mut m.key_health)
+        l.input.release_device(mut out,cfg,true,now)
+        if l.rescan == 0 { l.rescan = now + 1000 }
+    }
+    if l.mouse is .Some(p) && !drain(p,mut l.input,mut out,cfg,false) {
+        lose_device(mut l.mouse,mut l.mouse_wake,mut m.mouse_health)
+        l.input.release_device(mut out,cfg,false,now)
+        if l.rescan == 0 { l.rescan = now + 1000 }
+    }
+    if !l.send(out) || !flush(fd,mut l.ws) { return false }
+    // A drained queue confirms local writes only. Ignore neutral releases
+    // generated on connection, unplug and stop.
+    if !l.ws.has_tx() { l.input.metrics.key_written = l.input.keys }
+    if now >= l.report {
+        m.sample(l.input.keys,l.input.mouse)
+        m.info.metrics = l.input.metrics
+        m.info.metrics.pending = l.ws.tx_view().len
+        l.report = next_due(l.report,now,1000)
+    }
+    true
+}
+
+fn Link.stop(mut l: Link, cfg: Settings) needs { std.sys.Random,std.os.Libc } {
+    if l.ws.phase() is .Open {
+        let out = header(cfg.name)
+        l.input.reset(mut out,cfg,false,0)
+        let _ = l.send(out)
+        if l.socket is .Some(fd) {
+            if (try mask_key()) is .Ok(key) {
+                if (try l.ws.close(http.WsClose.normal(),key)) is .Err { .. } { return }
+            }
+            let _ = flush(fd,mut l.ws)
+        }
+    }
+}
+
+fn supervise(mut l: Link, mut m: Model, now: u64) needs { std.sys.Random, std.os.Libc, ui.WindowHost, std.sys.Fs } {
+    m.advance_test(now)
+    if m.phase is .Countdown { return }
+    if m.idle() || m.phase is .Confirm {
+        if l.socket is .Some {
+            l.stop(m.settings)
+            release(std.mem.replace(mut l,Link {}))
+        }
+        return
+    }
+    if m.phase is .Retry {
+        if now < l.deadline { return }
+        m.phase = .Opening
+        m.notice = ""
+    }
+    if l.socket is .None {
+        m.info.metrics = Metrics {}
+        m.keys = 0
+        m.mouse = 0
+        if l.dial(m.settings,now) { return }
+    } else if l.step(mut m,now) { return }
+    if m.phase is .Error {
+        m.test_until_ms = 0
+        m.seconds_left = 0
+        l.stop(m.settings)
+    }
+    release(std.mem.replace(mut l,Link {}))
+    m.rate = 0
+    if !(m.phase is .Error) {
+        m.phase = .Retry
+        l.deadline = now + 2000
+        m.notice = "Retrying automatically. Disconnect to cancel."
+    }
+}

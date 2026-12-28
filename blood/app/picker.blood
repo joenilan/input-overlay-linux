@@ -1,0 +1,49 @@
+namespace overlay
+
+/// One disclosure at a time. Each message carries the inventory revision,
+/// so a delayed event cannot pick a new device at an old result index.
+pub struct DevicePicker {
+    revision: u64 = 0
+    keyboards: Vec<str> = []
+    mice: Vec<str> = []
+    search: plasma.Search = plasma.Search.new()
+    open: bool = false
+    keys: bool = false
+}
+
+fn DevicePicker.active(p: DevicePicker, keys: bool, rev: u64) -> bool {
+    p.open && p.keys == keys && p.revision == rev
+}
+
+fn DevicePicker.size(p: DevicePicker, keys: bool) -> u64 {
+    if keys { p.keyboards.len() } else { p.mice.len() }
+}
+
+pub fn Model.index_choices(mut m: Model) {
+    m.picker = DevicePicker { revision: m.picker.revision+1 }
+    for d in m.keyboards { m.picker.keyboards.push(d.title.clone()) }
+    for d in m.mice { m.picker.mice.push(d.title.clone()) }
+}
+
+fn Model.choose(mut m: Model, keys: bool, rev: u64, event: plasma.SelectEvent) {
+    let count = m.picker.size(keys)
+    if rev != m.picker.revision || count == 0 { return }
+    if event is .Open {
+        // Shift+Tab from the first result hands focus back to the field.
+        if m.picker.active(keys,rev) { return }
+        m.picker.open = true
+        m.picker.keys = keys
+        if keys { m.picker.search.prepare(m.picker.keyboards.view_of()) }
+        else { m.picker.search.prepare(m.picker.mice.view_of()) }
+        let current = if keys { m.key_index } else { m.mouse_index }
+        if current < count { m.picker.search.reveal(current) }
+        return
+    }
+    if !m.picker.active(keys,rev) { return }
+    if event is .Focus(i) && i < count { m.picker.search.reveal(i) }
+    if event is .Pick(i) && i < count {
+        if keys { m.key_index = i } else { m.mouse_index = i }
+        m.picker.open = false
+    }
+    if event is .Close { m.picker.open = false }
+}

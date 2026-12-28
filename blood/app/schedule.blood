@@ -1,0 +1,44 @@
+namespace overlay
+
+/// Advance on the original cadence, skipping missed slots instead of bursting.
+fn next_due(previous: u64, now: u64, period: u64) -> u64 {
+    if previous == 0 { return now + period }
+    previous + ((now - previous)/period + 1)*period
+}
+
+fn arm_one(window: ui.Window, fd: Option<std.os.Fd>, mut wake: Option<ui.FdWake>) -> bool needs { ui.WindowHost } {
+    let .Some(f) = fd else { return true }
+    if wake is .Some(w) && w.rearm() { return true }
+    disarm(std.mem.replace(mut wake,window.watch_fd(f.borrow().raw_fd())))
+    wake is .Some
+}
+
+fn Link.arm(mut l: Link, window: ui.Window) -> bool needs { ui.WindowHost } {
+    arm_one(window,l.socket,mut l.socket_wake)
+        && arm_one(window,l.keyboard,mut l.key_wake)
+        && arm_one(window,l.mouse,mut l.mouse_wake)
+}
+
+fn Link.timeout(l: Link, m: Model, now: u64, armed: bool) -> u64 {
+    // Linux watches signal reads, hangup and errors. Check pending writes
+    // and nonblocking connects promptly even if there is no readable fd.
+    // Blood Linux caps poll at two seconds. An idle window still wakes on
+    // input, exposure, tray messages and watched descriptors.
+    if armed && (m.idle() || m.phase is .Confirm) && !l.connecting && !l.ws.has_tx() {
+        return 2000
+    }
+    let due = now + 1000
+    if !armed || l.connecting || l.ws.has_tx() { due = now + 5 }
+    if m.phase is .Opening || m.phase is .Retry { due = std.num.min<u64>(due,l.deadline) }
+    if m.phase is .Sending {
+        due = std.num.min<u64>(due,l.report)
+        if m.degraded() { due = std.num.min<u64>(due,l.rescan) }
+        if !m.demo() { due = std.num.min<u64>(due,l.ping) }
+        if m.loopback { due = std.num.min<u64>(due,l.next_sample) }
+    }
+    if m.test_until_ms > 0 && m.seconds_left > 0 {
+        let end = if m.phase is .Countdown { m.test_until_ms - 30000 } else { m.test_until_ms }
+        due = std.num.min<u64>(due,end - (m.seconds_left-1)*1000)
+    }
+    if due <= now { 0 } else { due - now }
+}

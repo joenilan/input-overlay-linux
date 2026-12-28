@@ -1,0 +1,103 @@
+namespace overlay
+
+pub struct App {
+    model: Model = Model {}
+    priv link: Link = Link {}
+}
+
+pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if msg is .Connect || msg is .Remember || msg is .Forget {
+        m.quick_action(move msg)
+        let root = ui.key("shell").child("root")
+        if m.phase is .Confirm { cmds.focus(root.child("actions").child("back")) }
+        if m.running() { cmds.focus(root.child("actions").child("stop")) }
+        return move cmds
+    }
+    if msg is .Diagnostics || (m.info.open && msg is .RefreshInfo) { m.inspect() }
+    let review = (msg is .Start && m.idle()) || (msg is .Review && m.degraded())
+        || (msg is .Refresh && m.phase is .Confirm && m.consent is .None)
+    if review && m.live && !m.loopback { m.discover() }
+    let previous = if msg is .Save || msg is .Keyboard || msg is .Mouse { m.settings.encode() } else { "" }
+    let save = msg is .Save || msg is .Keyboard || msg is .Mouse
+    let next = route(mut m,move msg,move cmds)
+    if save && m.live && !m.loopback && !m.editing && m.settings.issue().len == 0 {
+        if previous != m.settings.encode() { let _ = save_review("") }
+        if !save_settings(m.settings) { m.notice = "Could not save preferences. Session changes still apply." }
+    }
+    move next
+}
+
+fn route(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let root = ui.key("shell").child("root")
+    if msg is .Tab(i) && i < 3 && m.info.open {
+        cmds.focus(plasma.segment_id(root.child("tabs"),i))
+    }
+    if msg is .Profile(i) && i < 3 && m.editing {
+        cmds.focus(plasma.segment_id(root.child("version").child("profiles"),i.to_u64()))
+    }
+    if msg is .Choose(keys,rev,event) && m.phase is .Confirm && m.consent is .None && rev == m.picker.revision {
+        let id = root.child("devices").child(if keys { "kbd" } else { "ptr" })
+        if event is .Open && m.picker.size(keys) > 0 { cmds.focus(plasma.select_filter_id(id)) }
+        else if m.picker.active(keys,rev) {
+            if event is .Focus(i) && i < m.picker.size(keys) { cmds.focus(plasma.select_item_id(id,i)) }
+            if event is .Pick || event is .Close { cmds.focus(plasma.select_trigger_id(id)) }
+        }
+    }
+    let before = m.consent
+    m.update(move msg)
+    if before is .None && !(m.consent is .None) {
+        cmds.focus(plasma.confirmation_cancel_id(ui.key("shell").child("warning")))
+    } else if !(before is .None) && m.consent is .None {
+        let key = if m.phase is .Confirm { if before is .Timed { "timed" } else { "yes" } } else { "stop" }
+        cmds.focus(root.child("actions").child(key))
+    }
+    move cmds
+}
+
+pub fn App.service(mut a: App) -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let now = std.sys.Clock.now()/1_000_000
+    a.service_at(now)
+}
+
+fn App.service_at(mut a: App, now: u64) -> bool needs { std.os.Libc, std.sys.Random, std.sys.Fs, ui.WindowHost } {
+    let before = a.model.service_view()
+    a.model.observe()
+    let due = a.model.phase is .Sending && a.link.report != 0 && now >= a.link.report
+    let moving = due && a.model.chart_moves()
+    if a.model.demo() {
+        if a.model.idle() { a.link.report = 0 }
+        else if a.link.report == 0 { a.link.report = now + 1000 }
+        else if due {
+            a.link.report = next_due(a.link.report,now,1000)
+            a.model.update(.Tick)
+        }
+    } else {
+        supervise(mut a.link,mut a.model,now)
+        a.model.observe()
+    }
+    moving || before != a.model.service_view()
+}
+
+pub fn App.wait_ms(mut a: App, window: ui.Window) -> u64 needs { ui.WindowHost, std.sys.Clock } {
+    let armed = a.link.arm(window)
+    let now = std.sys.Clock.now()/1_000_000
+    a.link.timeout(a.model, now, armed)
+}
+
+pub fn App.open() -> App needs { std.sys.Env, std.sys.Fs } {
+    let a = App {}
+    a.model.light = (std.sys.Env.var_non_empty("BLOOD_OVERLAY_THEME") ?? "") == "light"
+    if std.sys.Env.var_non_empty("BLOOD_OVERLAY_MODE") is .Some(mode) {
+        a.model.loopback = mode == "loopback"
+        a.model.live = mode == "live" || a.model.loopback
+        a.model.settings.host = if a.model.loopback { "127.0.0.1" } else { "" }
+        if mode == "live" && load_settings() is .Some(s) { a.model.settings = s.clone() }
+    }
+    move a
+}
+
+pub fn App.close(move a: App) needs { std.os.Libc, std.sys.Random, ui.WindowHost } {
+    a.link.stop(a.model.settings)
+    let App { model: _, link } = move a
+    release(move link)
+}

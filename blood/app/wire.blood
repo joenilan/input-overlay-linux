@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Adapted from input-overlay client/src/event_packet.hpp, modern_keycodes.hpp and evdev_translate.cpp.
+namespace overlay
+
+/// Keep the existing game scope unless full coverage was explicitly selected.
+fn Settings.accepts(cfg: Settings, raw: u16) -> bool {
+    if !cfg.keyboard || raw >= 272 { return false }
+    if !cfg.full_keyboard {
+        match raw {
+            1 | 15 | 16 | 17 | 18 | 29 | 30 | 31 | 32 | 42 | 54 | 56 | 57 | 97 | 100 | 103 | 105 | 106 | 108 => ()
+            _ => return false
+        }
+    }
+    key_position(raw,cfg.profile) != 0
+}
+
+pub struct Input {
+    held: [bool; 277] = [false; 277]
+    x: u16 = 0
+    y: u16 = 0
+    moved: bool = false
+    metrics: Metrics = Metrics {}
+    keys: u64 = 0
+    mouse: u64 = 0
+    dropped: bool = false
+}
+
+fn Input.mask(s: Input) -> u16 {
+    let result = 0u16
+    let bit = 1u16
+    for code in [42u64,29,125,56,54,97,126,100,272,273,274,275,276] {
+        if s.held[code] { result |= bit }
+        bit *= 2
+    }
+    result
+}
+
+pub fn header(name: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.resize(64, 0)
+    out.copy_from_str(0, name, 0, std.num.min<u64>(63, name.len))
+    move out
+}
+
+/// Wire kind uses the 5.1.0 numeric values internally.
+fn Input.record(s: Input, mut out: std.bytes.Bytes, profile: u32, kind: u16, code: u16, value: i32, time: u64) {
+    let modern = profile == 2
+    let start = out.len() + 1
+    out.resize(start + if modern { 24 } else if profile == 0 { 40 } else { 32 }, 0)
+    let at = start + if modern { 14 } else { 20 }
+    if modern {
+        out.put_u64_le(start, time)
+        out.put_u32_le(start+8, s.mask().to_u32())
+        out.put_u16_le(start+12, match kind { 8 => 9, 9 => 11, 11 => 15, _ => kind })
+    } else {
+        out.put_u32_le(start, kind.to_u32())
+        out.put_u64_le(start+8, time)
+        out.put_u16_le(start+16, s.mask())
+    }
+    if kind == 4 || kind == 5 {
+        out.put_u16_le(at, key_position(code, profile))
+        out.put_u16_le(at+2, code)
+    } else if kind == 11 {
+        let direction: u8 = if code == 8 { 3 } else { 4 }
+        let rot = std.num.max<i64>(-32768, std.num.min<i64>(32767, value.to_i64() * 300)).to_u16()
+        if profile == 0 {
+            out.put_u16_le(at+2, s.x)
+            out.put_u16_le(at+4, s.y)
+            out.set(at+6, 1)
+            out.put_u16_le(at+8, 3)
+            out.put_u16_le(at+10, if value > 0 { 65535 } else { 1 })
+            out.set(at+12, direction)
+        } else {
+            out.put_u16_le(at, s.x)
+            out.put_u16_le(at+2, s.y)
+            let offset = at + if modern { 4 } else { 6 }
+            out.put_u16_le(offset, rot)
+            out.put_u16_le(offset+2, 100)
+            out.set(at + if modern { 8 } else { 4 }, 1)
+            out.set(at + if modern { 9 } else { 10 }, direction)
+        }
+    } else {
+        if kind != 9 { out.put_u16_le(at, code-271); out.put_u16_le(at+2, 1) }
+        out.put_u16_le(at+4, s.x)
+        out.put_u16_le(at+6, s.y)
+    }
+}
+
+/// Clear only this device's holds. The peer may still be holding a button
+/// or modifier. Generated releases are not counted as new physical events.
+fn Input.release_device(mut s: Input, mut out: std.bytes.Bytes, cfg: Settings, keyboard: bool, time: u64) {
+    for raw in 0..277u64 {
+        if (raw < 272) != keyboard || !s.held[raw] { continue }
+        s.held[raw] = false
+        s.record(mut out,cfg.profile,if keyboard { 5 } else { 8 },raw.to_u16(),0,time)
+    }
+    if !keyboard { s.moved = false }
+    s.dropped = false
+}
+
+pub fn Input.reset(mut s: Input, mut out: std.bytes.Bytes, cfg: Settings, all: bool, time: u64) {
+    // Stop clears the session scope before the link flushes. Release what was
+    // actually transmitted, even when the next session is game-only.
+    if !all {
+        s.release_device(mut out,cfg,true,time)
+        s.release_device(mut out,cfg,false,time)
+        return
+    }
+    for raw in 0..277u64 {
+        s.held[raw] = false
+        if raw >= 272 && cfg.mouse { s.record(mut out, cfg.profile, 8, raw.to_u16(), 0, time) }
+        else if cfg.accepts(raw.to_u16()) { s.record(mut out,cfg.profile,5,raw.to_u16(),0,time) }
+    }
+    s.moved = false
+}
+
+pub fn Input.event(mut s: Input, mut out: std.bytes.Bytes, cfg: Settings, kind: u16, code: u16, value: i32, time: u64) {
+    if kind == 1 && (value == 0 || value == 1) {
+        let button = code >= 272 && code <= 276 && cfg.mouse
+        // Only count down/up records. Never retain key contents in diagnostics.
+        if code < 272 && cfg.keyboard { s.metrics.key_read += 1 }
+        if !button && !cfg.accepts(code) {
+            if code < 272 && cfg.keyboard { s.metrics.key_filtered += 1 }
+            return
+        }
+        let down = value == 1
+        if s.held[code.to_u64()] == down { return }
+        s.held[code.to_u64()] = down
+        if button {
+            s.metrics.buttons += 1
+            s.mouse += 1
+            s.record(mut out,cfg.profile,if down { 7 } else { 8 },code,0,time)
+        } else {
+            s.keys += 1
+            s.record(mut out,cfg.profile,if down { 4 } else { 5 },code,0,time)
+        }
+    } else if cfg.mouse && kind == 2 {
+        if code == 0 { s.x = (s.x.to_i64() + value.to_i64()).to_u16(); s.moved = true }
+        if code == 1 { s.y = (s.y.to_i64() + value.to_i64()).to_u16(); s.moved = true }
+        if (code == 6 || code == 8) && value != 0 {
+            s.mouse += 1
+            s.metrics.wheel += 1
+            s.record(mut out,cfg.profile,11,code,value,time)
+        }
+    } else if kind == 0 && code == 0 && s.moved {
+        s.metrics.motion += 1
+        s.moved = false
+        s.mouse += 1
+        s.record(mut out,cfg.profile,9,0,0,time)
+    }
+}
+
+/// One Linux x86-64 input_event. Ignore kernel repeat and any unrelated device category.
+pub fn Input.decode(mut s: Input, mut out: std.bytes.Bytes, cfg: Settings, bytes: [u8], keyboard: bool) {
+    let at = 0u64
+    while at + 24 <= bytes.len {
+        let kind = std.bytes.load_u16_le(bytes,at+16)
+        let code = std.bytes.load_u16_le(bytes,at+18)
+        let value = std.bytes.load_u32_le(bytes,at+20).to_i32()
+        let time = std.bytes.load_u64_le(bytes,at)*1000 + std.bytes.load_u64_le(bytes,at+8)/1000
+        s.metrics.raw += 1
+        at += 24
+        if kind == 0 && code == 3 { s.dropped = true; return }
+        if keyboard && (kind != 1 || code >= 272) { continue }
+        if !keyboard && kind == 1 && code < 272 { continue }
+        s.event(mut out,cfg,kind,code,value,time)
+    }
+}

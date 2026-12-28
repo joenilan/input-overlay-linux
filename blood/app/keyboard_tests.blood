@@ -1,0 +1,104 @@
+namespace overlay
+
+test "the complete position sets keep Wake profile-specific and reject unrecognized codes" {
+    for profile in 0..3u32 {
+        let all = Settings { profile, full_keyboard: true }
+        let basic = Settings { profile }
+        let supported = 0u64
+        let limited = 0u64
+        for raw in 0..768u64 {
+            let code = raw.to_u16()
+            if all.accepts(code) { supported += 1 }
+            if basic.accepts(code) { limited += 1 }
+        }
+        assert limited == 19
+        assert supported == (if profile == 2 { 142 } else { 143 })
+        assert all.accepts(143) == (profile != 2)
+        assert !all.accepts(0) && !all.accepts(272) && !all.accepts(65535)
+        assert key_position(28,profile) != key_position(96,profile)
+    }
+}
+
+test "physical positions stay distinct and all held transitions release exactly once" {
+    for profile in 0..3u32 {
+        let cfg = Settings { profile, full_keyboard: true }
+        let input = Input {}
+        let packet = header("test")
+        let size: u64 = if profile == 0 { 41 } else if profile == 1 { 33 } else { 25 }
+        let count: u64 = if profile == 2 { 142 } else { 143 }
+        for code in 0..768u64 {
+            for value in [0i32,1,1,2] { input.event(mut packet,cfg,1,code.to_u16(),value,1) }
+        }
+        // The direct event API also accepts five buttons from the pointer.
+        assert input.keys == count && input.mouse == 5 && input.mask() == 8191
+        input.release_device(mut packet,cfg,true,2)
+        assert input.mask() == 7936 && packet.len() == 64+(count*2+5)*size
+        input.release_device(mut packet,cfg,true,3)
+        input.reset(mut packet,cfg,false,4)
+        assert input.mask() == 0 && packet.len() == 64+(count+5)*2*size
+        for held in input.held { assert !held }
+        assert input.keys == count && input.mouse == 5
+    }
+}
+
+test "layout and character events never change the physical evdev record" {
+    let cfg = Settings { full_keyboard: true, profile: 2 }
+    let state = Input {}
+    let out = header("test")
+    let raw = [0u8;24]
+    raw[16] = 4
+    raw[18] = 4
+    raw[20] = 96
+    state.decode(mut out,cfg,raw,true)
+    assert out.len() == 64
+    raw[16] = 1
+    raw[18] = 21
+    raw[20] = 1
+    state.decode(mut out,cfg,raw,false)
+    assert out.len() == 64
+    state.decode(mut out,cfg,raw,true)
+    assert std.bytes.load_u16_le(out.view_of(),79) == 0x48
+    assert std.bytes.load_u16_le(out.view_of(),81) == 21
+    assert std.bytes.load_u16_le(out.view_of(),83) == 0
+    raw[18] = 44
+    state.decode(mut out,cfg,raw,true)
+    assert std.bytes.load_u16_le(out.view_of(),104) == 0x49
+    assert std.bytes.load_u16_le(out.view_of(),106) == 44
+    assert state.held[21] && state.held[44]
+}
+
+test "expanded keyboard scope requires review, cannot persist and resets on stop" {
+    let m = Model { live: true }
+    m.update(.FullKeyboard)
+    assert !m.settings.full_keyboard
+    m.keyboards.push(fixture("event7","100","A"))
+    m.settings.mouse = false
+    let original = m.settings.encode()
+    m.update(.Start)
+    m.update(.FullKeyboard)
+    assert m.settings.full_keyboard && m.settings.encode() == original
+    m.update(.TimedTest)
+    m.update(.FullKeyboard)
+    assert m.settings.full_keyboard && m.consent is .Timed
+    m.update(.Approve)
+    assert m.phase is .Countdown && m.settings.full_keyboard
+    m.update(.Stop)
+    assert !m.settings.full_keyboard && m.settings.encode() == original
+    m.update(.Start)
+    m.update(.FullKeyboard)
+    m.update(.Cancel)
+    assert !m.settings.full_keyboard && m.idle()
+}
+
+test "stop after revoking full scope releases every transmitted hold" {
+    let state = Input {}
+    let cfg = Settings { full_keyboard: true }
+    let out = header("test")
+    state.event(mut out,cfg,1,125,1,1)
+    state.event(mut out,cfg,1,48,1,2)
+    cfg.full_keyboard = false
+    state.reset(mut out,cfg,false,3)
+    assert out.len() == 64+4*41 && state.mask() == 0
+    assert !state.held[125] && !state.held[48]
+    assert out.byte(64+2*41+1) == 5 && out.byte(64+3*41+1) == 5
+}

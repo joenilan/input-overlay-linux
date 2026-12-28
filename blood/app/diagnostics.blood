@@ -1,0 +1,230 @@
+namespace overlay
+
+@derive(Copy, Eq)
+pub struct Metrics {
+    raw: u64 = 0
+    key_read: u64 = 0
+    key_filtered: u64 = 0
+    key_written: u64 = 0
+    buttons: u64 = 0
+    motion: u64 = 0
+    wheel: u64 = 0
+    pending: u64 = 0
+}
+
+// Activity contains transitions only. Never append data from a device,
+// endpoint, OS error, packet, or field. No disk or clipboard sink.
+pub struct Diagnostics {
+    open: bool = false
+    tab: u64 = 0
+    lines: Vec<str> = []
+    revision: u64 = 0
+    metrics: Metrics = Metrics {}
+    priv devices: Inventory = Inventory {}
+    priv phase: Phase = .Off
+    priv keys: Health = .Ready
+    priv mouse: Health = .Ready
+}
+
+fn Diagnostics.record(mut d: Diagnostics, move line: str) {
+    if d.lines.len() >= 200 { let _ = d.lines.remove(0) ?? "" }
+    d.lines.push(move line)
+    d.revision += 1
+}
+
+fn channel_state(health: Health) -> str {
+    match health {
+        .Ready => "Ready"
+        .Missing => "Disconnected"
+        .Denied => "Read access denied"
+        .Review => "Review required"
+    }
+}
+
+fn Model.observe(mut m: Model) {
+    if m.info.phase != m.phase {
+        m.info.phase = m.phase
+        let line = status(m)
+        m.info.record(move line)
+    }
+    if m.phase is .Sending {
+        if m.info.keys != m.key_health { m.info.record("Keyboard  /  ${channel_state(m.key_health)}") }
+        if m.info.mouse != m.mouse_health { m.info.record("Mouse  /  ${channel_state(m.mouse_health)}") }
+    }
+    m.info.keys = m.key_health
+    m.info.mouse = m.mouse_health
+}
+
+pub fn Model.running(m: Model) -> bool { !m.idle() && !(m.phase is .Confirm) }
+
+pub fn Model.can_hide(m: Model) -> bool {
+    m.tray && !m.editing && m.consent is .None && !(m.phase is .Confirm)
+        && !(m.phase is .Countdown) && m.test_until_ms == 0
+}
+
+pub fn Model.set_tray(mut m: Model, available: bool) {
+    if available != m.tray {
+        m.tray = available
+        m.info.record(if available { "System tray connected" } else { "System tray unavailable" })
+    }
+}
+
+pub fn Model.tray_color(m: Model) -> u32 {
+    if m.phase is .Error { 4 }
+    else if !m.running() { 0 }
+    else if m.demo() { 1 }
+    else if m.phase is .Sending && !m.degraded() { 2 }
+    else { 3 }
+}
+
+pub fn Model.tray_text(m: Model) -> str {
+    let state = status(m)
+    if m.demo() { return "Demo · ${state}" }
+    if !m.running() { return state }
+    let s = m.settings
+    "${state} · ${s.host}:${s.port} · ${s.name}"
+}
+
+fn Model.inspect(mut m: Model) needs { std.os.Libc, std.sys.Fs } {
+    if m.live && !m.loopback {
+        m.info.devices = inventory()
+        m.info.record("Device access checked")
+    }
+}
+
+// Action bits in linux/tray.c, distinct from connection flags.
+pub const TRAY_SHOW: u32 = 2
+pub const TRAY_CONNECT: u32 = 4
+pub const TRAY_STOP: u32 = 8
+pub const TRAY_DIAGNOSTICS: u32 = 16
+
+// No tray message can satisfy either confirmation. A stale Connect can
+// only bring the existing review forward. Disconnect takes precedence.
+pub fn Model.tray_action(mut m: Model, flags: u32) needs { std.os.Libc, std.sys.Fs } {
+    if (flags & TRAY_STOP) != 0 {
+        if m.running() { m.update(.Stop) }
+        return
+    }
+    if !(m.consent is .None) || m.editing || m.phase is .Confirm { return }
+    if (flags & TRAY_DIAGNOSTICS) != 0 {
+        m.inspect()
+        m.update(.Diagnostics)
+    } else if (flags & TRAY_CONNECT) != 0 && m.idle() {
+        m.info.open = false
+        if m.settings.host.len == 0 { m.update(.Edit); return }
+        if m.live && !m.loopback { m.discover() }
+        m.update(.Start)
+    } else if (flags & TRAY_SHOW) != 0 {
+        m.info.open = false
+    }
+}
+
+fn access_label(role: str, devices: [Device], index: u64) -> str {
+    if index >= devices.len { return "${role}   /   No selection" }
+    if devices[index].readable { "${role}   /   Readable" } else { "${role}   /   No read access" }
+}
+
+fn Model.denied(m: Model) -> bool {
+    !m.loopback && ((m.settings.keyboard && m.key_index < m.keyboards.len() && !m.keyboards[m.key_index].readable)
+        || (m.settings.mouse && m.mouse_index < m.mice.len() && !m.mice[m.mouse_index].readable))
+}
+
+fn Model.in_use(m: Model, d: Device, keys: bool) -> bool {
+    if !(m.phase is .Sending) || m.loopback || m.demo() { return false }
+    if keys {
+        return m.settings.keyboard && m.key_health is .Ready && m.key_index < m.keyboards.len()
+            && same_instance(d,m.keyboards[m.key_index])
+    }
+    m.settings.mouse && m.mouse_health is .Ready && m.mouse_index < m.mice.len()
+        && same_instance(d,m.mice[m.mouse_index])
+}
+
+priv fn devices(m: Model, mut v: ui.View<Msg>, keys: bool, list: [Device], p: plasma.Palette) {
+    let role = if keys { "Keyboard" } else { "Mouse" }
+    let title = plasma.type_style(mut v,13.0,ui.FACE_MEDIUM,p.text)
+    let label = plasma.type_style(mut v,12.0,ui.FACE_MEDIUM,p.muted)
+    let card = plasma.card_style(mut v,p)
+    for i in 0..list.len {
+        let d = list[i]
+        v.col("${role}-${i}",ui.Box { gap: 5.0, style: card, pad: ui.Insets.xy(9.0,6.0) }) { mut v =>
+            v.row("role",ui.Box { align: .Center }) { mut v =>
+                v.text("type",if m.in_use(d,keys) { "${role}  /  In use" } else { role.clone() },label)
+                v.space()
+                plasma.status(mut v,"read",if d.readable { "Readable" } else { "No read access" },
+                    if d.readable { p.success } else { p.warning })
+            }
+            v.text("device",d.title,title)
+        }
+    }
+}
+
+priv fn access_help(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let normal = plasma.type_style(mut v,13.0,ui.FACE_MEDIUM,p.text)
+    let detail = plasma.type_style(mut v,12.0,ui.FACE_REGULAR,p.muted)
+    v.scroll("help",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        plasma.notice(mut v,"policy","Read access only","This app cannot grant or revoke Linux permissions.",.Info,p)
+        v.text("title","If a device is missing or unreadable",normal)
+        v.text("scope","Reconnect the device, then click Refresh on the Devices tab.",detail)
+        v.text("advice","Choose a readable device, turn that input off or ask your administrator for access to just that device.",detail)
+        plasma.rule(mut v,"divider",p)
+        v.text("retry",if m.running() { "Disconnect before changing access" } else { "Check again before sending" },normal)
+        v.text("retryNote","Reviewed devices can resume when access returns.",detail)
+    }
+}
+
+priv fn activity(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let quiet = plasma.type_style(mut v,12.0,ui.FACE_REGULAR,p.muted)
+    let normal = plasma.type_style(mut v,13.0,ui.FACE_MEDIUM,p.text)
+    let count = m.info.metrics
+    v.col("totals",ui.Box { gap: 5.0 }) { mut v =>
+        v.text("counts","Keyboard  ${m.keys}     Mouse  ${m.mouse}     Rate  ${m.rate} / s",normal)
+        if !m.demo() {
+            if m.settings.keyboard {
+                v.text("keyflow","Keys    ${count.key_read} read    ${count.key_filtered} filtered    ${count.key_written} written",quiet)
+            }
+            v.text("pointer","Buttons  ${count.buttons}     Motion  ${count.motion}     Wheel  ${count.wheel}",quiet)
+            v.text("transport","Kernel records  ${count.raw}     Pending send  ${count.pending} B",quiet)
+        }
+    }
+    plasma.rule(mut v,"divider",p)
+    v.text("order","Recent changes   /   Newest first   /   No key contents",quiet)
+    let n = m.info.lines.len()
+    v.scroll("events",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if n == 0 { v.text("empty","No changes yet",quiet) }
+        for i in 0..n { v.text("line-${i}",m.info.lines[n-1-i],normal) }
+    }
+}
+
+fn diagnostics(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
+    let quiet = plasma.type_style(mut v,12.0,ui.FACE_REGULAR,p.muted)
+    v.row("summary",ui.Box { align: .Center }) { mut v =>
+        plasma.status(mut v,"state",status(m),if m.tray_color() == 2 { p.success } else if m.idle() { p.muted } else { p.warning })
+        v.space()
+        if m.test_until_ms > 0 { v.text("time","Test  ${m.seconds_left} s",quiet) }
+        else { v.text("tray",if m.tray { "System tray connected" } else { "No system tray" },quiet) }
+    }
+    plasma.segments(mut v,"tabs",["Devices","Permissions","Activity"],m.info.tab,p,{ i => .Tab(i) })
+    if m.info.tab == 0 {
+        let found = m.info.devices
+        v.scroll("inventory",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if m.demo() || m.loopback {
+                plasma.notice(mut v,"simulation","Simulated input","This mode does not inspect physical devices.",.Info,p)
+            } else if found.keyboards.len() + found.mice.len() == 0 {
+                plasma.notice(mut v,"empty","No supported devices found","Reconnect your device or see Permissions.",.Warning,p)
+            } else {
+                devices(m,mut v,true,found.keyboards.view_of(),p)
+                devices(m,mut v,false,found.mice.view_of(),p)
+            }
+        }
+        v.text("scope","Refresh checks access without reading input or changing selections.",quiet)
+    } else if m.info.tab == 1 { access_help(m,mut v,p) }
+    else { activity(m,mut v,p) }
+    plasma.rule(mut v,"sep",p)
+    v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+        if m.running() { plasma.button(mut v,"stop",if m.demo() { "Stop demo" } else { "Disconnect" },.Danger,p,.Stop) }
+        v.space()
+        if m.info.tab == 0 && m.live && !m.loopback { plasma.button(mut v,"refresh","Refresh",.Normal,p,.RefreshInfo) }
+        if m.info.tab == 2 { plasma.button(mut v,"clear","Clear history",.Normal,p,.Clear) }
+        plasma.button(mut v,"back","Back",.Primary,p,.Back)
+    }
+}

@@ -1,0 +1,143 @@
+namespace overlay
+
+test "session chart follows the panel width and exposes rate in both themes" {
+    for light in [true,false] {
+        for width in [460.0f32,680.0] {
+            let m = Model { details: true, light }
+            m.update(.Start)
+            m.sample(1,2)
+            let scene = ui.Scene.new<Msg>(width,m.window_height().to_f32())
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+            let root = ui.key("shell").child("root")
+            let chart = root.child("activity").child("chart")
+            let plot = scene.rect_of(chart.child("bars")) ?? ui.Rect.zero()
+            assert plot.w == width-40.0 && plot.right() == width-20.0
+            assert scene.a11y.node(chart.child("bars")) is .None
+            assert std.text.contains(scene.a11y.speak(chart.child("header").child("current")),"evt/s")
+            assert (scene.rect_of(root.child("actions").child("stop")) ?? ui.Rect.zero()).bottom() < m.window_height().to_f32()
+        }
+    }
+}
+
+test "the receiver summary refreshes when a draft is applied and fields have visible labels" {
+    let m = Model { details: true }
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let root = ui.key("shell").child("root")
+    let address = root.child("target").child("address")
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert std.text.contains(scene.a11y.speak(address.child("profile")),"linux-gaming")
+    ui.dispatch_with(mut scene,mut m,.Edit,draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let endpoint = root.child("endpoint")
+    let ip = endpoint.child("ip").child("addr")
+    let port = endpoint.child("port").child("number")
+    let client = root.child("client").child("name")
+    assert std.text.contains(scene.a11y.speak(ip),"OBS PC address")
+    assert std.text.contains(scene.a11y.speak(port),"Port")
+    assert std.text.contains(scene.a11y.speak(client),"Sending PC name")
+    for id in [ip,port,client] {
+        scene.input_with(mut m,.Focus(id),draw,route)
+        assert scene.focused() == id
+    }
+    ui.dispatch_with(mut scene,mut m,.Name("studio"),draw,route)
+    ui.dispatch_with(mut scene,mut m,.Port("16898"),draw,route)
+    ui.dispatch_with(mut scene,mut m,.Profile(1),draw,route)
+    ui.dispatch_with(mut scene,mut m,.Save,draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert std.text.contains(scene.a11y.speak(address.child("profile")),"studio")
+    assert std.text.contains(scene.a11y.speak(address.child("profile")),"5.1.0")
+    assert std.text.contains(scene.a11y.speak(address.child("host")),"16898")
+}
+
+test "warm offline ticks reuse the receiver summary without Blood heap allocations" {
+    let m = Model { details: true }
+    m.update(.Start)
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    for _ in 0..60u64 {
+        ui.dispatch_with(mut scene,mut m,.Tick,draw,route)
+        let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    }
+    let before = std.perf.heap_allocs()
+    for _ in 0..500u64 {
+        ui.dispatch_with(mut scene,mut m,.Tick,draw,route)
+        let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    }
+    let after = std.perf.heap_allocs()
+    assert m.ticks == 560 && before == after
+}
+
+test "cached header follows diagnostics, editing and device review on the same scene" {
+    for light in [true,false] {
+        let m = Model { details: true, live: true, light, tray: true }
+        let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+        let sh = ui.FakeShell {}
+        let root = ui.key("shell").child("root")
+        let header = root.child("header")
+        let title = header.child("title")
+        let button = header.child("diagnostics")
+        let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert scene.a11y.node(button) is .Some
+        for page in 0..3u64 {
+            let entry: Msg = if page == 0 { .Diagnostics } else if page == 1 { .Edit } else { .Start }
+            ui.dispatch_with(mut scene,mut m,move entry,draw,route)
+            let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+            assert m.info.open == (page == 0) && m.editing == (page == 1) && (m.phase is .Confirm) == (page == 2)
+            assert scene.a11y.node(button) is .None
+            assert std.text.contains(scene.a11y.speak(title),if m.info.open { "Diagnostics" } else { "Input Overlay" })
+            ui.dispatch_with(mut scene,mut m,if m.info.open { .Back } else { .Cancel },draw,route)
+            let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+            assert scene.a11y.node(button) is .Some
+            assert std.text.contains(scene.a11y.speak(title),"Input Overlay")
+            assert std.text.contains(scene.a11y.speak(root.child("note")),"Use Quit in the tray")
+        }
+    }
+}
+
+test "degraded controls fit beside disconnect and stop brings back review" {
+    for light in [true,false] {
+        let m = Model { details: true, live: true, light, tray: true, phase: .Sending, mouse_health: .Denied }
+        let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+        let sh = ui.FakeShell {}
+        let root = ui.key("shell").child("root")
+        let actions = root.child("actions")
+        let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+        let edge = 10.0f32
+        for key in ["stop","review","hide"] {
+            let r = scene.rect_of(actions.child(key)) ?? ui.Rect.zero()
+            assert r.x >= edge && r.w > 0.0 && r.h >= 24.0 && r.bottom() <= m.window_height().to_f32()-10.0
+            edge = r.right()
+        }
+        assert edge <= 450.0
+        assert std.text.contains(scene.a11y.speak(actions.child("stop")),"Disconnect")
+        assert std.text.contains(scene.a11y.speak(actions.child("review")),"Stop and review")
+        assert std.text.contains(scene.a11y.speak(actions.child("hide")),"Hide to tray")
+        ui.dispatch_with(mut scene,mut m,.Review,draw,route)
+        let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert m.phase is .Confirm && scene.a11y.node(root.child("header").child("diagnostics")) is .None
+    }
+}
+
+test "review exposes access and the full keyboard warning before approval" {
+    let m = Model { details: true, live: true, tray: true, phase: .Confirm }
+    m.keyboards.push(Device { path: "event7", title: "Keys", readable: true })
+    m.mice.push(Device { path: "event8", title: "Pointer" })
+    m.index_choices()
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let shell = ui.key("shell")
+    let devices = shell.child("root").child("devices")
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert std.text.contains(scene.a11y.speak(devices.child("keyboard")),"Readable")
+    assert std.text.contains(scene.a11y.speak(devices.child("mouse")),"No read access")
+    ui.dispatch_with(mut scene,mut m,.FullKeyboard,draw,route)
+    ui.dispatch_with(mut scene,mut m,.Start,draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let warning = shell.child("warning")
+    assert scene.focused() == plasma.confirmation_cancel_id(warning)
+    let message = scene.a11y.speak(warning.child("panel").child("detail"))
+    assert std.text.contains(message,"unencrypted. Typing can be reconstructed. Stop before private input.")
+    assert m.consent is .Continuous && !m.running()
+}

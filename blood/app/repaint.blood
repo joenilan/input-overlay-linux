@@ -1,0 +1,57 @@
+namespace overlay
+
+// Only values that service() can change without a UI action. Do not key
+// redraws on poll deadlines, device reads, or the number of demo ticks.
+@derive(Eq)
+struct ServiceView {
+    phase: Phase
+    seconds: u64
+    keys: Health
+    mouse: Health
+    key_count: u64 = 0
+    mouse_count: u64 = 0
+    rate: u64 = 0
+    metrics: Metrics = Metrics {}
+    activity: u64 = 0
+}
+
+fn Model.service_view(m: Model) -> ServiceView {
+    let view = ServiceView { phase: m.phase, seconds: m.seconds_left,
+        keys: m.key_health, mouse: m.mouse_health }
+    if m.compact() { return move view }
+    if m.info.open {
+        if m.info.tab != 2 { return move view }
+        if !m.demo() { view.metrics = m.info.metrics }
+        view.activity = m.info.revision
+    }
+    if !m.info.open { view.activity = m.history.len() }
+    view.key_count = m.keys
+    view.mouse_count = m.mouse
+    view.rate = m.rate
+    move view
+}
+
+// A zero sample can still move the last active bar, or push it off the
+// left edge. The chart pads empty history with zeros, so extending a flat
+// baseline changes only the sample count tracked above.
+fn Model.chart_moves(m: Model) -> bool {
+    if m.info.open || m.compact() { return false }
+    for n in m.history { if n != 0 { return true } }
+    false
+}
+
+// A repeated Show on a visible dashboard and Stop on an idle sender are
+// harmless. A live Diagnostics request refreshes the inventory and log.
+pub fn Model.handle_tray(mut m: Model, ready: bool, flags: u32) -> bool needs { std.os.Libc, std.sys.Fs } {
+    let changed = m.tray != ready
+    let phase = m.phase
+    let editing = m.editing
+    let open = m.info.open
+    let tab = m.info.tab
+    let revision = m.info.revision
+    let notice = ui.Stamp.stamp(m.notice)
+    m.set_tray(ready)
+    m.tray_action(flags)
+    changed || m.phase != phase || m.editing != editing || m.info.open != open
+        || m.info.tab != tab || m.info.revision != revision || notice != ui.Stamp.stamp(m.notice)
+}

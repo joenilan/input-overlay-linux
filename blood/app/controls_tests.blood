@@ -1,0 +1,170 @@
+namespace overlay
+
+test "keyboard profile selection wraps and follows focus without applying the draft" {
+    let m = Model {}
+    m.update(.Edit)
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let group = ui.key("shell").child("root").child("version").child("profiles")
+    scene.input_with(mut m,.Focus(plasma.segment_id(group,0)),draw,route)
+    scene.input_with(mut m,.Key { key: .Left },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert scene.focused() == plasma.segment_id(group,2) && m.draft.profile == 2
+    scene.input_with(mut m,.Key { key: .Right },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert scene.focused() == plasma.segment_id(group,0) && m.draft.profile == 0
+    m.update(.Profile(99))
+    assert m.draft.profile == 0 && m.settings.profile == 0
+}
+
+test "running rows preserve values and counters and reject background activation" {
+    let m = Model { details: true, phase: .Sending, keys: 37 }
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let row = ui.key("shell").child("root").child("inputs").child("keys").child("switch").child("control")
+    let text = scene.a11y.speak(row)
+    assert std.text.contains(text,"37 events") && std.text.contains(text,"checked, dimmed")
+    let r = scene.rect_of(row) ?? ui.Rect.zero()
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    assert r.w > 0.0
+    scene.input_with(mut m,.Down { x,y },draw,route)
+    scene.input_with(mut m,.Up { x,y },draw,route)
+    assert scene.focused() != row && m.settings.keyboard
+}
+
+test "picker keeps full UTF-8 labels and suffixes and rejects stale indexes" {
+    let name = "Clavier mécanique international avec pavé numérique et commandes multimédias"
+    let title = device_title("  ${name}\n","event123")
+    assert title == "${name}  /  event123"
+    assert device_title(" \n","event9") == "Input device  /  event9"
+    let m = Model { live: true, phase: .Confirm }
+    m.keyboards.push(Device { path: "one", title: title.clone() })
+    m.keyboards.push(Device { path: "two", title: "Compact" })
+    m.mice.push(Device { path: "three", title: "Pointer" })
+    m.index_choices()
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let row = ui.key("shell").child("root").child("devices").child("kbd")
+    let id = plasma.select_trigger_id(row)
+    let bounds = scene.rect_of(id) ?? ui.Rect.zero()
+    assert bounds.h > 28.0 && bounds.right() <= 450.0
+    assert scene.a11y.node(id) is .Some
+    if scene.a11y.node(id) is .Some(n) {
+        let bytes = scene.a11y.curr.name_bytes()
+        let start = n.label_at.to_u64()
+        assert (std.text.from_utf8_slice(bytes[start..start+n.label_len.to_u64()]) ?? "") == title
+    }
+    scene.input_with(mut m,.Focus(id),draw,route)
+    scene.input_with(mut m,.Key { key: .Enter },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert scene.focused() == plasma.select_filter_id(row)
+    scene.input_with(mut m,.Commit { text: "COMPACT" },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert m.picker.search.count(2) == 1 && m.key_index == 0
+    scene.input_with(mut m,.Key { key: .Enter },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert m.key_index == 1 && scene.focused() == id
+    m.update(.Choose(true,1,.Open))
+    m.update(.Choose(true,1,.Pick(55)))
+    m.update(.Choose(false,1,.Pick(55)))
+    assert m.key_index == 1 && m.mouse_index == 0
+}
+
+test "warning focuses cancel, blocks input, restores focus and requires approval" {
+    let m = Model { live: true, loopback: true, phase: .Confirm, settings: Settings { host: "127.0.0.1" } }
+    let scene = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    let actions = ui.key("shell").child("root").child("actions")
+    let dialog = ui.key("shell").child("warning")
+    let opener = actions.child("timed")
+    scene.input_with(mut m,.Focus(opener),draw,route)
+    scene.input_with(mut m,.Key { key: .Enter },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert m.consent is .Timed && scene.focused() == plasma.confirmation_cancel_id(dialog)
+    scene.input_with(mut m,.Down { x: 430.0,y: 352.0 },draw,route)
+    scene.input_with(mut m,.Up { x: 430.0,y: 352.0 },draw,route)
+    assert m.consent is .Timed && m.phase is .Confirm && m.test_until_ms == 0
+    scene.input_with(mut m,.Key { key: .Escape },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert m.consent is .None && scene.focused() == opener
+    m.update(.Approve)
+    assert m.phase is .Confirm
+    scene.input_with(mut m,.Key { key: .Enter },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    scene.input_with(mut m,.Key { key: .Tab },draw,route)
+    scene.input_with(mut m,.Key { key: .Enter },draw,route)
+    let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
+    assert m.phase is .Countdown && m.consent is .None && scene.focused() == actions.child("stop")
+}
+
+test "hotplug during filtering rejects old indices and demands a replacement selection" {
+    let m = Model { live: true, phase: .Confirm }
+    let original = Inventory {}
+    insert_device(mut original.keyboards,fixture("event7","100","A"))
+    insert_device(mut original.keyboards,fixture("event8","101","B"))
+    insert_device(mut original.mice,fixture("event9","102","C"))
+    m.replace_choices(move original)
+    let rev = m.picker.revision
+    m.update(.Choose(true,rev,.Open))
+    m.update(.Query(true,rev,"event8"))
+    m.update(.Start)
+    assert m.picker.open && m.consent is .None && m.picker.search.count(2) == 1
+    let changed = Inventory {}
+    insert_device(mut changed.keyboards,fixture("event8","101","B"))
+    insert_device(mut changed.keyboards,fixture("event7","103","D"))
+    insert_device(mut changed.mice,fixture("event9","102","C"))
+    m.replace_choices(move changed)
+    assert !m.picker.open && !m.devices_ready() && m.picker.search.query.len == 0
+    m.update(.Start)
+    assert m.consent is .None
+    m.update(.Choose(true,rev+1,.Open))
+    m.update(.Choose(true,rev,.Pick(1)))
+    m.update(.Query(true,rev,"stale"))
+    assert m.picker.open && !m.devices_ready() && m.picker.search.query.len == 0
+    m.update(.Choose(true,rev+1,.Pick(0)))
+    assert m.devices_ready() && !m.picker.open && m.key_index == 0
+    m.update(.Choose(false,rev+1,.Open))
+    m.update(.Query(false,rev+1,"event8"))
+    assert m.picker.search.count(1) == 0
+    m.update(.Choose(false,rev+1,.Close))
+    assert m.mouse_index == 0 && !m.picker.open
+}
+
+test "search wraps original indices, moves keyboard focus and cancels without selection" {
+    for light in [true,false] {
+        let m = Model { live: true, phase: .Confirm, light }
+        for i in 0..12u64 {
+            m.keyboards.push(Device { path: "event${i}", title: "Mécanique   /   event${i}" })
+        }
+        m.index_choices()
+        let w = ui.Scene.new<Msg>(460.0,m.window_height().to_f32())
+        let sh = ui.FakeShell {}
+        let picker = ui.key("shell").child("root").child("devices").child("kbd")
+        let id = plasma.select_trigger_id(picker)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        w.input_with(mut m,.Focus(id),draw,route)
+        w.input_with(mut m,.Key { key: .Enter },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        w.input_with(mut m,.Commit { text: "MÉCANIQUE" },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert m.picker.search.count(12) == 12
+        w.input_with(mut m,.Key { key: .Tab },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert w.focused() == plasma.select_item_id(picker,0)
+        w.input_with(mut m,.Key { key: .Tab, mods: ui.Mods { shift: true } },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert w.focused() == plasma.select_filter_id(picker)
+        assert m.picker.search.query == "MÉCANIQUE" && m.picker.search.start() == 0
+        w.input_with(mut m,.Key { key: .Up },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert w.focused() == plasma.select_item_id(picker,11) && m.key_index == 0
+        w.input_with(mut m,.Key { key: .Escape },draw,route)
+        let _ = w.step_with(m,mut sh,ui.OutlineText {},draw)
+        assert !m.picker.open && w.focused() == id && m.key_index == 0
+    }
+}

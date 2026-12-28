@@ -1,0 +1,12 @@
+Package {
+    name: "desktop"
+    version: "0.2.0"
+    entry: "desktop.main"
+    ffi: .Some { value: Ffi { symbols: ["overlay_tray_*","blood_linux_minimize"]
+        linux: Link { c_sources: ["tray.c","window.c"], libs: ["systemd","wayland-client","xcb"] } } }
+    deps: [
+        Dep { name: "overlay", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

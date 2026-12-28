@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+case ${1:-} in
+    --demo) unset BLOOD_OVERLAY_MODE ;;
+    ""|--show) export BLOOD_OVERLAY_MODE=live ;;
+    *) echo 'Usage: input-overlay [--show | --demo]' >&2; exit 2 ;;
+esac
+exec "$here/sender"

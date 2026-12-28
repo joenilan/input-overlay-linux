@@ -1,0 +1,10 @@
+Package {
+    name: "overlay"
+    version: "0.2.0"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "plasma" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

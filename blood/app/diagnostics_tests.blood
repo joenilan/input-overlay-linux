@@ -1,0 +1,135 @@
+namespace overlay
+
+test "access check is advisory and excludes disabled or unselected roles" {
+    let m = Model { live: true }
+    m.keyboards.push(Device { path: "event1", title: "Keyboard", readable: true })
+    m.mice.push(Device { path: "event2", title: "Mouse" })
+    assert m.devices_ready() && m.denied()
+    assert access_label("Mouse",m.mice.view_of(),0) == "Mouse   /   No read access"
+    m.settings.mouse = false
+    assert !m.denied()
+    m.key_index = 1
+    assert !m.denied() && !m.devices_ready()
+    assert access_label("Keyboard",m.keyboards.view_of(),1) == "Keyboard   /   No selection"
+}
+
+test "diagnostics cannot start capture or change review and stop remains reachable" {
+    let m = Model { live: true, loopback: true }
+    m.update(.Diagnostics)
+    m.update(.Tab(2))
+    m.update(.Tab(7))
+    m.update(.Start)
+    m.update(.Approve)
+    assert m.idle() && m.info.tab == 2 && m.info.open
+    m.update(.Back)
+    m.update(.Start)
+    m.update(.Diagnostics)
+    assert m.phase is .Confirm && !m.info.open
+    m.update(.Start)
+    m.update(.Approve)
+    m.update(.Diagnostics)
+    assert m.running() && m.info.open
+    m.update(.Stop)
+    assert !m.running() && m.info.open
+}
+
+test "activity log is bounded, transition only, and clear leaves sender state alone" {
+    let m = Model { live: true, phase: .Sending, key_health: .Denied }
+    m.observe()
+    assert m.info.lines.len() == 2
+    for _ in 0..1000 { m.observe() }
+    assert m.info.lines.len() == 2
+    for i in 0..205u64 { m.info.record("change ${i}") }
+    assert m.info.lines.len() == 200 && m.info.lines[0] == "change 5"
+    m.update(.Diagnostics)
+    m.update(.Tab(2))
+    m.update(.Clear)
+    m.observe()
+    assert m.info.lines.len() == 0 && m.running()
+    m.key_health = .Ready
+    m.observe()
+    assert m.info.lines.len() == 1 && m.info.lines[0] == "Keyboard  /  Ready"
+}
+
+test "tray hiding requires a host and excludes timed tests and consent" {
+    let m = Model { live: true, loopback: true }
+    assert !m.can_hide()
+    m.set_tray(true)
+    assert m.can_hide()
+    m.update(.Start)
+    assert !m.can_hide() && !m.running()
+    m.update(.TimedTest)
+    m.update(.Hide)
+    assert !m.hide && m.consent is .Timed
+    m.update(.Approve)
+    assert !m.can_hide()
+    m.advance_test(10)
+    m.advance_test(5010)
+    assert !m.can_hide() && m.running()
+    m.update(.Stop)
+    assert m.can_hide()
+    m.set_tray(false)
+    assert !m.can_hide()
+}
+
+test "tray status does not indicate healthy input during retry, denial or demo" {
+    let m = Model { live: true, phase: .Retry }
+    assert m.tray_color() == 3
+    m.phase = .Sending
+    assert m.tray_color() == 2
+    m.key_health = .Denied
+    assert m.tray_color() == 3
+    m.phase = .Error
+    assert m.tray_color() == 4
+    m.update(.Stop)
+    assert m.tray_color() == 0 && m.tray_text() == "Disconnected"
+    m.live = false
+    m.update(.Start)
+    assert m.tray_color() == 1
+}
+
+test "diagnostic mouse metrics count accepted transitions and coalesced moves" {
+    let s = Input {}
+    let cfg = Settings {}
+    let out = header(cfg.name)
+    s.event(mut out,cfg,1,272,1,0)
+    s.event(mut out,cfg,1,272,1,1)
+    s.event(mut out,cfg,2,0,1,2)
+    s.event(mut out,cfg,2,1,2,3)
+    s.event(mut out,cfg,0,0,0,4)
+    s.event(mut out,cfg,2,8,1,5)
+    assert s.metrics.motion == 1 && s.metrics.wheel == 1 && s.metrics.buttons == 1
+    assert s.mouse == 3 && s.keys == 0
+}
+
+test "keyboard counters distinguish filtering, repeats and actual presses without storing keys" {
+    let s = Input {}
+    let cfg = Settings { profile: 2 }
+    let out = header(cfg.name)
+    s.reset(mut out,cfg,true,0)
+    assert s.metrics.key_read == 0 && s.metrics.key_written == 0
+    let start = out.len()
+    for code in [48u16,17,272] {
+        for value in [1i32,2,0] { s.event(mut out,cfg,1,code,value,1) }
+    }
+    assert s.metrics.key_read == 4 && s.metrics.key_filtered == 2
+    assert s.keys == 2 && s.mouse == 2 && out.len() == start+100
+    assert s.metrics.key_written == 0
+    cfg.full_keyboard = true
+    for val in [1i32,0] { s.event(mut out,cfg,1,48,val,2) }
+    assert s.metrics.key_read == 6 && s.metrics.key_filtered == 2 && s.keys == 4
+}
+
+test "devices mark the active instance only while the sender has the reviewed input" {
+    let m = Model { live: true, phase: .Sending }
+    m.keyboards.push(fixture("event7","100","A"))
+    assert m.in_use(fixture("event7","100","A"),true)
+    assert !m.in_use(fixture("event7","200","A"),true)
+    assert !m.in_use(fixture("event8","101","B"),true)
+    assert !m.in_use(fixture("event7","100","A"),false)
+    m.key_health = .Denied
+    assert !m.in_use(fixture("event7","100","A"),true)
+    m.key_health = .Ready
+    m.phase = .Retry
+    assert !m.in_use(fixture("event7","100","A"),true)
+}

@@ -1,0 +1,132 @@
+namespace overlay
+
+fn device_title(name: str, node: str) -> str {
+    let trimmed = name.trim()
+    let label = if trimmed.len == 0 { "Input device" } else { trimmed.clone() }
+    "${label}  /  ${node}"
+}
+
+pub fn Model.devices_ready(m: Model) -> bool {
+    m.loopback || ((!m.settings.keyboard || m.key_index < m.keyboards.len())
+        && (!m.settings.mouse || m.mouse_index < m.mice.len()))
+}
+
+fn Model.discover(mut m: Model) needs { std.sys.Fs, std.os.Libc } {
+    let choices = inventory()
+    m.replace_choices(move choices)
+}
+
+fn Model.replace_choices(mut m: Model, move choices: Inventory) {
+    let keys = 0u64
+    let mouse = 0u64
+    // Prefer a dedicated pointer to a composite keyboard's secondary interface.
+    for i in 0..choices.mice.len() {
+        let lower = std.text.ascii_lower_str(choices.mice[i].title)
+        if !std.text.contains(lower,"keyboard") && std.text.contains(lower,"mouse") { mouse = i }
+    }
+    // If the reviewed choice vanished, leave an explicit empty selection.
+    // Never transfer the same index to a replacement after Refresh.
+    if m.keyboards.len() > 0 {
+        keys = choices.keyboards.len()
+        if m.key_index < m.keyboards.len() && locate(m.keyboards[m.key_index],choices.keyboards.view_of()) is .Found(i) { keys = i }
+    }
+    if m.mice.len() > 0 {
+        mouse = choices.mice.len()
+        if m.mouse_index < m.mice.len() && locate(m.mice[m.mouse_index],choices.mice.view_of()) is .Found(i) { mouse = i }
+    }
+    m.key_index = keys
+    m.mouse_index = mouse
+    m.keyboards = move choices.keyboards
+    m.mice = move choices.mice
+    m.index_choices()
+}
+
+fn Model.degraded(m: Model) -> bool {
+    m.phase is .Sending && (!(m.key_health is .Ready) || !(m.mouse_health is .Ready))
+}
+
+fn recover(mut wanted: Device, choices: [Device], mut health: Health) -> Option<std.os.Fd> needs { std.sys.Fs, std.os.Libc } {
+    match locate(wanted,choices) {
+        .Missing => { health = .Missing; .None }
+        .Review => { health = .Review; .None }
+        .Found(i) => {
+            let current = choices[i]
+            let fd = open_device(current,mut health)
+            if fd is .Some {
+                let pinned = wanted.pinned_only || current.pinned_only
+                wanted = current.clone()
+                wanted.pinned_only = pinned
+            }
+            move fd
+        }
+    }
+}
+
+/// Called only after the upgrade. A disconnected channel stays selected.
+/// Healthy descriptors remain pinned and are never reopened by another's scan.
+fn Link.reconcile(mut l: Link, mut m: Model, now: u64) needs { std.os.Libc, std.sys.Fs } {
+    if now < l.rescan { return }
+    let keys = m.settings.keyboard && l.keyboard is .None
+    let mouse = m.settings.mouse && l.mouse is .None
+    if !keys && !mouse { return }
+    let choices = inventory()
+    // A scan can expose a duplicate on the healthy channel or before a
+    // denied open. Retain that evidence even if only one device remains.
+    if m.settings.keyboard { m.keyboards[m.key_index].remember_collision(choices.keyboards.view_of()) }
+    if m.settings.mouse { m.mice[m.mouse_index].remember_collision(choices.mice.view_of()) }
+    if keys {
+        let fd = recover(mut m.keyboards[m.key_index],choices.keyboards.view_of(),mut m.key_health)
+        dispose(std.mem.replace(mut l.keyboard,move fd))
+    }
+    if mouse {
+        let fd = recover(mut m.mice[m.mouse_index],choices.mice.view_of(),mut m.mouse_health)
+        dispose(std.mem.replace(mut l.mouse,move fd))
+    }
+    l.rescan = if m.degraded() { now + 1000 } else { 0 }
+}
+
+fn lose_device(mut fd: Option<std.os.Fd>, mut wake: Option<ui.FdWake>, mut health: Health) needs { std.os.Libc, ui.WindowHost } {
+    disarm(std.mem.replace(mut wake,.None))
+    dispose(std.mem.replace(mut fd,.None))
+    health = .Missing
+}
+
+fn drain(fd: std.os.Fd, mut input: Input, mut out: std.bytes.Bytes, cfg: Settings, keyboard: bool) -> bool needs { std.os.Libc } {
+    let raw = [0u8; 3072]
+    for _ in 0..4 {
+        let n = try { fd.read(mut raw)? } catch {
+            std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR
+        }
+        if n == 0 || n % 24 != 0 { return false }
+        input.decode(mut out, cfg, raw[0..n], keyboard)
+        if input.dropped { return false }
+        if n < 3072 { break }
+    }
+    true
+}
+
+/// Loopback exercises the same Linux record decoder as device input, without opening devices.
+fn synthetic(mut input: Input, mut out: std.bytes.Bytes, cfg: Settings, time: u64) {
+    let raw = std.bytes.Bytes.new()
+    raw.resize(24,0)
+    raw.put_u64_le(0,time/1000)
+    raw.put_u64_le(8,(time%1000)*1000)
+    raw.put_u16_le(16,1)
+    for code in [17u16,272] {
+        raw.put_u16_le(18,code)
+        for val in [1u32,0] {
+            raw.put_u32_le(20,val)
+            input.decode(mut out,cfg,raw.view_of(),code == 17)
+        }
+    }
+    raw.put_u16_le(16,2)
+    raw.put_u16_le(18,0)
+    raw.put_u32_le(20,3)
+    input.decode(mut out,cfg,raw.view_of(),false)
+    raw.put_u16_le(16,0)
+    input.decode(mut out,cfg,raw.view_of(),false)
+    raw.put_u16_le(16,2)
+    raw.put_u16_le(18,8)
+    raw.put_u32_le(20,1)
+    input.decode(mut out,cfg,raw.view_of(),false)
+}

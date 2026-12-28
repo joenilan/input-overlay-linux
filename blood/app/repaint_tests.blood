@@ -1,0 +1,80 @@
+namespace overlay
+
+test "idle sender sleeps and still responds to descriptor fallback" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = App {}
+        for now in [1u64,1001,3001,9001] { assert !a.service_at(now) }
+        let l = Link {}
+        assert l.timeout(a.model,100,true) == 2000
+        assert l.timeout(a.model,100,false) == 5
+        release(move l)
+        App.close(move a)
+    }
+}
+
+test "background demo advances without repainting static diagnostic tabs" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = App {}
+        a.model.update(.Details)
+        a.model.update(.Start)
+        assert !a.service_at(100)
+        assert !a.service_at(1099)
+        assert a.service_at(1100)
+        a.model.update(.Diagnostics)
+        assert !a.service_at(2100)
+        a.model.update(.Tab(1))
+        assert !a.service_at(3100)
+        assert a.model.ticks == 3
+        a.model.update(.Tab(2))
+        assert a.service_at(4100)
+        assert !a.service_at(4101)
+        a.model.update(.Back)
+        assert a.service_at(5100)
+        a.model.update(.Stop)
+        assert !a.service_at(6100)
+        App.close(move a)
+    }
+}
+
+test "silent samples settle only when the last bar leaves the plot" {
+    let m = Model { details: true, phase: .Sending, live: true }
+    let start = m.service_view()
+    m.sample(0,0)
+    assert !m.chart_moves() && m.service_view() != start
+    m.sample(1,0)
+    for _ in 0..40u64 {
+        assert m.chart_moves()
+        m.sample(1,0)
+    }
+    assert !m.chart_moves()
+    let flat = m.service_view()
+    m.sample(1,0)
+    assert m.service_view() == flat
+    m.info.metrics.pending = 3
+    assert m.service_view() == flat
+    m.info.open = true
+    m.info.tab = 2
+    let activity = m.service_view()
+    m.info.metrics.pending = 0
+    assert m.service_view() != activity
+    let ok = m.service_view()
+    m.key_health = .Denied
+    assert m.service_view() != ok
+    let denied = m.service_view()
+    m.seconds_left = 2
+    assert m.service_view() != denied
+}
+
+test "duplicate tray signals do not dirty the same view" {
+    provide { std.sys.Host, std.os.Libc } {
+        let m = Model {}
+        assert !m.handle_tray(false,TRAY_SHOW)
+        assert m.handle_tray(true,TRAY_SHOW)
+        assert !m.handle_tray(true,TRAY_STOP)
+        assert m.handle_tray(true,TRAY_DIAGNOSTICS)
+        assert !m.handle_tray(true,TRAY_DIAGNOSTICS)
+        assert m.handle_tray(true,TRAY_SHOW)
+        assert !m.handle_tray(true,TRAY_SHOW)
+        assert m.handle_tray(false,0)
+    }
+}

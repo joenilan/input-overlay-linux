@@ -1,0 +1,113 @@
+namespace overlay
+
+pub fn Model.compact(m: Model) -> bool {
+    !m.details && !m.editing && !m.info.open && !(m.phase is .Confirm)
+}
+
+fn Model.simple_review(m: Model) -> bool {
+    m.live && !m.loopback && !m.details && !m.settings.full_keyboard && m.phase is .Confirm
+}
+
+fn save_review(record: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = config_dir() else { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("${dir}/reviewed",std.bytes.of_str(record).view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn digest(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+// No names or serial numbers are written. Without a stable hardware ID,
+// trust only this kernel's current device instance, never a new generation.
+priv fn fingerprint(d: Device, boot: str, role: str) -> str {
+    if !d.readable || d.generation.len == 0 || d.pinned_only { return "" }
+    let h = d.hardware
+    if h.stable() {
+        return digest("${role}|${h.model.len}:${h.model}|${h.unique.len}:${h.unique}|${h.function}")
+    }
+    if boot.len == 0 { return "" }
+    digest("${role}|instance|${boot}|${d.path}|${d.generation}|${h.model}|${h.function}")
+}
+
+fn Model.review_record(m: Model, boot: str) -> str {
+    if !m.simple_review() || !m.devices_ready() || m.settings.issue().len > 0 { return "" }
+    let keys = if m.settings.keyboard { fingerprint(m.keyboards[m.key_index],boot,"keyboard") } else { "-" }
+    let mouse = if m.settings.mouse { fingerprint(m.mice[m.mouse_index],boot,"mouse") } else { "-" }
+    if keys.len == 0 || mouse.len == 0 { return "" }
+    "1|${digest(m.settings.encode())}|${keys}|${mouse}"
+}
+
+priv fn find_reviewed(list: [Device], saved: str, boot: str, role: str) -> Option<u64> {
+    if saved.len != 64 { return .None }
+    let found = list.len
+    for i in 0..list.len {
+        if fingerprint(list[i],boot,role) == saved {
+            if found < list.len { return .None }
+            found = i
+        }
+    }
+    if found == list.len { .None } else { .Some(found) }
+}
+
+// Resolve both inputs before changing either selection. An edited receiver,
+// ambiguous ID or missing device leaves the user on the review screen.
+fn Model.restore_review(mut m: Model, saved: str, boot: str) -> bool {
+    if !m.simple_review() || !(m.consent is .None) || m.picker.open || saved.len > 200 { return false }
+    let parts = std.text.split(saved,"|")
+    if parts.len() != 4 || parts[0] != "1" || parts[1] != digest(m.settings.encode()) { return false }
+    let keys = m.key_index
+    let mouse = m.mouse_index
+    if m.settings.keyboard {
+        let .Some(i) = find_reviewed(m.keyboards.view_of(),parts[2],boot,"keyboard") else { return false }
+        keys = i
+    } else if parts[2] != "-" { return false }
+    if m.settings.mouse {
+        let .Some(i) = find_reviewed(m.mice.view_of(),parts[3],boot,"mouse") else { return false }
+        mouse = i
+    } else if parts[3] != "-" { return false }
+    m.key_index = keys
+    m.mouse_index = mouse
+    true
+}
+
+// Only the visible, user-initiated Connect button may use a previous review.
+// Tray requests, tests and full keyboard capture keep their separate flows.
+fn Model.quick_action(mut m: Model, move msg: Msg) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if !m.live || m.loopback || m.info.open || !(m.consent is .None) || m.settings.full_keyboard { return }
+    if msg is .Forget && m.editing {
+        m.notice = if save_review("") { "Devices cleared. Review them on your next connection." } else { "Could not clear devices." }
+        return
+    }
+    if m.details || m.editing { return }
+    if msg is .Connect && m.compact() && m.idle() {
+        if m.settings.host.len == 0 {
+            let candidate = m.settings.clone()
+            candidate.host = m.address.trim().clone()
+            m.notice = candidate.issue()
+            if m.notice.len > 0 { return }
+            m.settings = move candidate
+        }
+        if m.settings.issue().len > 0 { return }
+        m.discover()
+        m.update(.Start)
+        let .Some(dir) = config_dir() else { return }
+        let receiver = std.sys.Fs.read_text("${dir}/receiver") ?? ""
+        if receiver != m.settings.saved_receiver() && receiver != m.settings.encode() { return }
+        let saved = std.sys.Fs.read_text("${dir}/reviewed") ?? ""
+        let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+        if m.restore_review(saved,boot) { m.begin(.Continuous) }
+    } else if msg is .Remember(rev) && rev == m.picker.revision && m.simple_review() && !m.picker.open {
+        if !m.devices_ready() || m.denied() || m.settings.issue().len > 0 { return }
+        let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+        let record = m.review_record(boot)
+        let stored = save_settings(m.settings)
+        let remembered = save_review(if stored { record.clone() } else { "" })
+        m.begin(.Continuous)
+        if !stored || !remembered { m.notice = "Could not save this setup. Review again next time." }
+    }
+}

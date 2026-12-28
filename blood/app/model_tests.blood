@@ -1,0 +1,254 @@
+namespace overlay.tests
+
+test "demo stays offline and stop is final" {
+    let m = overlay.Model {}
+    assert m.demo() && m.idle()
+    m.update(.Start)
+    for _ in 0..360 { m.update(.Tick) }
+    assert m.phase is .Sending && m.keys > 0 && m.mouse > 0
+    assert m.history.len() == 40
+    m.update(.Stop)
+    let before = m.keys
+    for _ in 0..12 { m.update(.Tick) }
+    assert m.idle() && m.rate == 0 && m.keys == before
+}
+
+test "a connection requires review and cancel returns to idle" {
+    let m = overlay.Model { live: true, loopback: true, settings: overlay.Settings { host: "127.0.0.1" } }
+    m.update(.Start)
+    assert m.phase is .Confirm
+    m.update(.Cancel)
+    assert m.idle()
+    m.update(.Start)
+    m.update(.Start)
+    assert m.phase is .Confirm && m.consent is .Continuous
+    m.update(.Approve)
+    assert m.phase is .Opening
+    m.update(.Stop)
+    assert m.idle()
+}
+
+test "address and source validation" {
+    for host in ["", "192.168.42", "192.168.1.256", "1.1.1.1", "172.32.1.2", "10.01.1.1", "10.0.0.1/"] {
+        let s = overlay.Settings { host: host.clone() }
+        assert s.issue().len > 0
+    }
+    for host in ["127.0.0.1", "172.16.0.1", "192.168.1.44", "10.0.1.1"] {
+        let s = overlay.Settings { host: host.clone() }
+        assert s.issue().len == 0
+    }
+    let s = overlay.Settings { port: "65536" }
+    assert s.issue().len > 0
+    s.port = "0"
+    assert s.issue().len > 0
+    s.port = "16899"
+    s.name = "new\nline"
+    assert s.issue().len > 0
+}
+
+test "draft changes only apply on save" {
+    let m = overlay.Model {}
+    m.update(.Edit)
+    m.update(.Name("test"))
+    m.update(.Cancel)
+    assert m.settings.name == "linux-gaming"
+    m.update(.Edit)
+    m.update(.Port("oops"))
+    m.update(.Save)
+    assert m.editing && m.notice.len > 0
+    m.update(.Port("4567"))
+    m.update(.Profile(2))
+    m.update(.Save)
+    assert !m.editing && m.settings.protocol() == "modern" && m.settings.port == "4567"
+}
+
+test "one input stays enabled and neither can change while sending" {
+    let m = overlay.Model {}
+    m.update(.Keyboard)
+    m.update(.Mouse)
+    assert !m.settings.keyboard && m.settings.mouse
+    m.update(.Start)
+    m.update(.Keyboard)
+    m.update(.Edit)
+    for _ in 0..32 { m.update(.Tick) }
+    assert !m.editing && !m.settings.keyboard && m.keys == 0 && m.mouse > 0
+}
+
+test "retries can be cancelled" {
+    let m = overlay.Model { live: true, loopback: true, settings: overlay.Settings { host: "127.0.0.1" }, phase: .Retry }
+    m.update(.Stop)
+    for _ in 0..40 { m.update(.Tick) }
+    assert m.phase is .Off
+}
+
+test "live mode refuses to start without a reviewed device" {
+    let m = overlay.Model { live: true }
+    m.update(.Start)
+    m.update(.Start)
+    assert m.phase is .Confirm && !m.devices_ready()
+    m.keyboards.push(overlay.Device { path: "fake", title: "first" })
+    m.keyboards.push(overlay.Device { path: "fake2", title: "second" })
+    m.index_choices()
+    m.update(.Choose(true,1,.Open))
+    m.update(.Choose(true,1,.Pick(1)))
+    assert m.key_index == 1 && !m.devices_ready()
+    m.update(.Cancel)
+    m.update(.Mouse)
+    assert m.devices_ready()
+}
+
+test "game controls only, no repeat or typed character" {
+    for p in 0..3u32 {
+        let s = overlay.Settings { profile: p }
+        let input = overlay.Input {}
+        let bytes = overlay.header(s.name)
+        input.event(mut bytes,s,1,48,1,1)
+        input.event(mut bytes,s,1,17,1,2)
+        input.event(mut bytes,s,1,17,1,3)
+        input.event(mut bytes,s,1,17,2,4)
+        let size: u64 = if p == 0 { 41 } else if p == 1 { 33 } else { 25 }
+        assert bytes.len() == 64+size && input.keys == 1
+        let off: u64 = if p == 2 { 79 } else { 85 }
+        assert bytes.byte(off) == overlay.key_position(17,p).to_u8()
+        assert bytes.byte(off+2) == 17 && bytes.byte(off+4) == 0
+        input.reset(mut bytes,s,false,5)
+        assert bytes.len() == 64+size*2 && !input.held[17]
+    }
+}
+
+test "mouse motion wraps signed coordinates, batches on SYN and ignores duplicate wheel" {
+    let s = overlay.Settings { keyboard: false }
+    let input = overlay.Input {}
+    let b = overlay.header("mouse")
+    input.event(mut b,s,1,17,1,1)
+    input.event(mut b,s,2,0,-3,2)
+    input.event(mut b,s,2,1,4,2)
+    assert b.len() == 64
+    input.event(mut b,s,0,0,0,3)
+    assert input.mouse == 1 && input.x == 65533 && input.y == 4
+    assert b.byte(65) == 9 && b.byte(89) == 253
+    input.event(mut b,s,2,11,120,3)
+    input.event(mut b,s,2,8,1,4)
+    assert input.mouse == 2 && b.byte(136) == 255 && b.byte(137) == 255 && b.byte(138) == 3
+}
+
+test "modifier and button bits track releases" {
+    let cfg = overlay.Settings { profile: 2 }
+    let input = overlay.Input {}
+    let b = overlay.header("test")
+    input.event(mut b,cfg,1,42,1,10)
+    input.event(mut b,cfg,1,272,1,11)
+    input.event(mut b,cfg,1,42,0,12)
+    assert b.byte(73) == 1 && b.byte(98) == 1 && b.byte(99) == 1 && b.byte(123) == 0 && b.byte(124) == 1
+}
+
+test "kernel overflow halts decoding" {
+    let cfg = overlay.Settings {}
+    let input = overlay.Input {}
+    let b = overlay.header("test")
+    let events = [0u8;48]
+    events[18] = 3
+    events[40] = 1
+    events[42] = 17
+    events[44] = 1
+    input.decode(mut b,cfg,events,true)
+    assert input.dropped && b.len() == 64
+}
+
+test "the nonblocking device reader handles synthetic file descriptors" {
+    provide { std.os.Libc } {
+        let (rx,tx) = std.os.unix_pair_nonblocking()?
+        defer std.os.close_quiet(move rx)
+        defer std.os.close_quiet(move tx)
+        let cfg = overlay.Settings {}
+        let input = overlay.Input {}
+        let b = overlay.header("test")
+        let raw = [0u8;24]
+        raw[16] = 1
+        raw[18] = 17
+        raw[20] = 1
+        assert std.os.send(tx,raw)? == 24
+        assert overlay.drain(rx,mut input,mut b,cfg,true)
+        assert input.keys == 1 && b.len() == 105
+        assert overlay.drain(rx,mut input,mut b,cfg,true)
+    }
+}
+
+test "Blood preferences round trip, independent of capture state" {
+    let s = overlay.Settings { host: "10.0.1.2", name: "game", profile: 2, keyboard: false }
+    assert overlay.parse_settings(s.encode()) is .Some(saved) && saved.encode() == s.encode()
+    assert overlay.parse_settings("10.0.1.2|16899|game|unknown|both") is .None
+    assert overlay.parse_settings("8.8.8.8|16899|game|legacy|both") is .None
+}
+
+test "timed test requires live review and every requested device" {
+    let m = overlay.Model {}
+    m.update(.TimedTest)
+    assert m.idle()
+    m.live = true
+    m.update(.TimedTest)
+    assert m.idle()
+    m.update(.Start)
+    m.update(.TimedTest)
+    assert m.phase is .Confirm && m.test_until_ms == 0
+    m.keyboards.push(overlay.Device { title: "synthetic", path: "fake" })
+    m.update(.TimedTest)
+    assert m.phase is .Confirm
+    m.mice.push(overlay.Device { title: "synthetic", path: "fake" })
+    m.update(.TimedTest)
+    assert m.phase is .Confirm && m.consent is .Timed
+    m.update(.Approve)
+    assert m.phase is .Countdown
+}
+
+test "timed test counts down and expires across a retry" {
+    let m = overlay.Model { live: true, loopback: true, settings: overlay.Settings { host: "127.0.0.1" } }
+    m.update(.Start)
+    m.update(.TimedTest)
+    m.update(.Approve)
+    m.advance_test(100)
+    assert m.phase is .Countdown && m.seconds_left == 5
+    m.advance_test(5099)
+    assert m.phase is .Countdown && m.seconds_left == 1
+    m.advance_test(5100)
+    assert m.phase is .Opening && m.seconds_left == 30
+    m.phase = .Sending
+    m.sample(10,20)
+    m.advance_test(20100)
+    assert m.seconds_left == 15
+    m.phase = .Retry
+    m.advance_test(35099)
+    assert m.seconds_left == 1
+    m.advance_test(35100)
+    assert m.idle() && m.rate == 0 && m.seconds_left == 0 && m.test_until_ms == 0
+    assert m.keys == 10 && m.mouse == 20
+    m.advance_test(90000)
+    assert m.idle()
+}
+
+test "cancel countdown cannot start later or limit ordinary sending" {
+    let m = overlay.Model { live: true, loopback: true, settings: overlay.Settings { host: "127.0.0.1" } }
+    m.update(.Start)
+    m.update(.TimedTest)
+    m.update(.Approve)
+    m.advance_test(0)
+    m.update(.Stop)
+    m.advance_test(6000)
+    assert m.idle() && m.test_until_ms == 0
+    m.update(.Start)
+    m.update(.Start)
+    assert m.consent is .Continuous
+    m.update(.Approve)
+    m.advance_test(90000)
+    assert m.phase is .Opening && m.seconds_left == 0
+}
+
+test "a delayed countdown tick skips an expired test entirely" {
+    let m = overlay.Model { live: true, loopback: true, settings: overlay.Settings { host: "127.0.0.1" } }
+    m.update(.Start)
+    m.update(.TimedTest)
+    m.update(.Approve)
+    m.advance_test(1000)
+    m.advance_test(40000)
+    assert m.idle() && m.test_until_ms == 0 && m.notice.len > 0
+}
