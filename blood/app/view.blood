@@ -104,24 +104,35 @@ priv fn dashboard(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
 
 // The everyday view has one primary action. The chart, input switches,
 // diagnostics and per-session test controls live behind Details.
+// Keep Plasma's field metrics and colors. Blood falls back to the regular
+// face when the optional CJK family is unavailable on this machine.
+priv fn input_style(mut v: ui.View<Msg>, p: plasma.Palette) -> ui.StyleId {
+    let base = plasma.field_style(mut v,p)
+    let style = v.lookup_style(base)
+    style.font.face = ui.FACE_USER
+    v.style(style)
+}
+
 priv fn home(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
     let s = m.settings
     let fresh = m.live && s.host.len == 0
     let title = plasma.type_style(mut v,16.0,ui.FACE_MEDIUM,p.text)
     let quiet = plasma.type_style(mut v,12.0,ui.FACE_REGULAR,if m.notice.len > 0 || m.degraded() { p.warning } else { p.muted })
-    let tone = if m.degraded() { p.warning } else if m.phase is .Sending { p.success } else if m.phase is .Off { p.muted } else { p.warning }
+    let tone: plasma.Tone = if m.degraded() { .Warning } else if m.phase is .Sending { .Success }
+        else if m.phase is .Off { .Info } else if m.phase is .Error { .Error } else { .Warning }
     if fresh {
         v.row("setup",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.text("label","OBS PC",title)
-            let field = plasma.field_style(mut v,p)
+            let field = input_style(mut v,p)
             v.field("address","Private IP address",m.address,ui.FieldSpec { style: field, h: .Fixed(34.0) },{ move x => .Address(move x) })
         }
     } else {
         let card = plasma.card_style(mut v,p)
-        v.row("receiver",ui.Box { style: card, pad: ui.Insets.xy(9.0,5.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.row("receiver",ui.Box { style: card, pad: ui.Insets.xy(p.tokens.space.inset,p.tokens.space.row), align: .Center, gap: p.metrics().gap }) { mut v =>
+            plasma.Icon { glyph: .Monitor, color: .Some(p.muted) }.decorative(mut v,"screen",p)
             v.text("host",if m.demo() { "Offline demo" } else { "${s.host}:${s.port}" },title)
             v.space()
-            plasma.status(mut v,"status",status(m),tone)
+            plasma.badge(mut v,"status",status(m),tone,p)
         }
     }
     v.row("actions",ui.Box {}) { mut v =>
@@ -148,22 +159,14 @@ priv fn home(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
 
 // The title and mark are the draggable area. Keep these actions separate
 // from capture and navigation so they work on any page.
-priv fn window_buttons(mut v: ui.View<Msg>, p: plasma.Palette) {
+priv fn window_buttons(mut v: ui.View<Msg>, p: plasma.Palette, tray: bool) {
     let line = v.style(ui.Style { bg: .Some(plasma.ink(p.border)) })
     v.rect("divider",ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: line })
     v.row("window",ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
-        for close in [false,true] {
-            let style = v.style(ui.Style {
-                color: .Some(plasma.ink(p.text)), radius: 5.0,
-                hover_bg: .Some(plasma.ink(if close { p.danger_fill } else { p.hover })),
-                pressed_border: .Some(plasma.ink(p.focus)), border_w: 1.0,
-                font: ui.Font.aligned(18.0,ui.FACE_MEDIUM,.Center),
-                pad: ui.Insets.xy(0.0,1.0)
-            })
-            v.button_box(if close { "close" } else { "minimize" }, if close { "×" } else { "−" },
-                .Fixed(28.0), .Fixed(26.0), style, if close { .CloseWindow } else { .MinimizeWindow })
-            v.describe(0,if close { "Close window" } else { "Minimize window" })
-        }
+        let minimize = plasma.Button { kind: .Quiet, size: .Small, glyph: .Some(.Minimize) }
+        minimize.icon(mut v,"minimize","Minimize window","−",p,.MinimizeWindow)
+        let close = plasma.Button { kind: .Quiet, size: .Small, glyph: .Some(.Close) }
+        close.icon(mut v,"close",if tray { "Close window to tray" } else { "Close window" },"×",p,.CloseWindow)
     }
 }
 
@@ -189,9 +192,11 @@ pub fn draw(m: Model, mut v: ui.View<Msg>) {
                 v.space()
                 let small = plasma.ButtonSpec { height: 24.0, kind: .Quiet }
                 if m.compact() {
-                    if m.idle() { plasma.button_with(mut v,"edit","Settings",small,p,.Edit) }
-                    else if m.can_hide() { plasma.button_with(mut v,"hide","Hide to tray",small,p,.Hide) }
-                    plasma.button_with(mut v,"details","Details",small,p,.Details)
+                    if m.idle() {
+                        let edit = plasma.Button { kind: .Quiet, size: .Small, glyph: .Some(.Sliders) }
+                        edit.render(mut v,"edit","Settings",p,.Edit)
+                    } else if m.can_hide() { plasma.button_with(mut v,"hide","Hide to tray",small,p,.Hide) }
+                    plasma.Button { size: .Small }.render(mut v,"details","Details",p,.Details)
                 } else {
                     if m.details && !m.editing && !m.info.open && !(m.phase is .Confirm) {
                         plasma.button_with(mut v,"details","Back",small,p,.Details)
@@ -200,7 +205,7 @@ pub fn draw(m: Model, mut v: ui.View<Msg>) {
                         plasma.status(mut v,"mode",if m.demo() { "Demo" } else if m.loopback { "Loopback" } else { "Live LAN" },if m.demo() { p.accent } else { p.warning })
                     }
                 }
-                window_buttons(mut v,p)
+                window_buttons(mut v,p,m.can_hide() && m.idle())
             }
             if m.info.open { diagnostics(m,mut v,p) } else if m.editing { settings(m, mut v, p) } else if m.phase is .Confirm { confirm(m, mut v, p) } else if m.compact() { home(m,mut v,p) } else { dashboard(m, mut v, p) }
         }
@@ -220,28 +225,27 @@ pub fn draw(m: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn settings(m: Model, mut v: ui.View<Msg>, p: plasma.Palette) {
-    let quiet = plasma.type_style(mut v, 13.0, ui.FACE_MEDIUM, p.text)
     let note = plasma.type_style(mut v, 12.0, ui.FACE_REGULAR, if m.notice.len > 0 { p.warning } else { p.muted })
     let s = m.draft
-    // Plasma 0.2.0 field fixes the editor key to "input". Keep the original
+    // Plasma field fixes the editor key to "input". Keep the original
     // focus paths and use each visible label as its accessible name.
-    let field = ui.FieldSpec { style: plasma.field_style(mut v,p), h: .Fixed(if p.density is .Compact { 26.0 } else { 30.0 }) }
+    let field = ui.FieldSpec { style: input_style(mut v,p), h: .Fixed(if p.density is .Compact { 26.0 } else { 30.0 }) }
     v.row("endpoint", ui.Box { gap: 8.0 }) { mut v =>
         v.col("ip", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("label", "OBS PC address", quiet)
+            plasma.typography(mut v,"label","OBS PC address",.Body,p)
             v.field("addr", "OBS PC address", s.host, field, { move x => .Host(move x) })
         }
         v.col("port", ui.Box { w: .Fixed(104.0), gap: 4.0 }) { mut v =>
-            v.text("label", "Port", quiet)
+            plasma.typography(mut v,"label","Port",.Body,p)
             v.field("number", "Port", s.port, field, { move x => .Port(move x) })
         }
     }
     v.col("client", ui.Box { gap: 4.0 }) { mut v =>
-        v.text("label", "Sending PC name", quiet)
+        plasma.typography(mut v,"label","Sending PC name",.Body,p)
         v.field("name", "Sending PC name", s.name, field, { move x => .Name(move x) })
     }
     v.col("version", ui.Box { gap: 4.0 }) { mut v =>
-        v.text("label", "Input Overlay plugin on the OBS PC", quiet)
+        plasma.typography(mut v,"label","Input Overlay plugin on the OBS PC",.Body,p)
         plasma.segments(mut v,"profiles",["5.0.6","5.1.0","5.1.1–5.1.3"],s.profile.to_u64(),p,
             { i => .Profile(i.to_u32()) })
     }

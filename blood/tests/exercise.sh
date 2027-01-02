@@ -13,6 +13,10 @@ fi
 if [[ ${REVIEW_TEST:-} == 1 ]]; then
     export BLOOD_OVERLAY_MODE=live
 fi
+if [[ ${FIELD_TEST:-} == 1 ]]; then
+    export BLOOD_OVERLAY_MODE=live
+    xmodmap -e 'keycode 200 = U65E5' -e 'keycode 201 = U672C'
+fi
 build/input-overlay >build/window.log 2>&1 &
 pid=$!
 trap 'kill "$pid" ${receiver:+"$receiver"} 2>/dev/null || true' EXIT
@@ -38,6 +42,35 @@ for i in {1..50}; do
     if [[ $(magick build/home.png -format '%[hex:p{32,102}]' info:) == A99CF4 ]]; then break; fi
     sleep .1
 done
+if [[ ${FIELD_TEST:-} == 1 ]]; then
+    # Only edit preferences on a private display. Never start capture.
+    click 272 66
+    for xy in '90 120' '392 120' '100 211'; do
+        click $xy
+        click select-all
+        case $xy in
+            90*) click 127.0.0.2 ;;
+            392*) click 16901 ;;
+            *) click japanese ;;
+        esac
+    done
+    click 433 407
+    shot japanese
+    # The wire name accepts only ASCII. Rejection must leave Settings editable.
+    prefs="$HOME/input-overlay-blood/receiver"
+    test ! -s "$prefs"
+    test "$(magick build/japanese.png -format %h info:)" = 292
+    click 100 211
+    click select-all
+    click studio
+    click 433 407
+    grep -Fq '127.0.0.2|16901|studio|' "$prefs"
+    click close
+    wait "$pid"
+    trap - EXIT
+    echo 'Address, port, Japanese name validation and ASCII correction passed.'
+    exit
+fi
 click 350 66
 for i in {1..50}; do
     shot initial
@@ -58,6 +91,7 @@ if [[ ${REVIEW_TEST:-} == 1 ]]; then
     click 60 376
     shot selection
     click close
+    click 443 376
     wait "$pid"
     trap - EXIT
     exit

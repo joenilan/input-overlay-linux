@@ -28,6 +28,7 @@ pub fn main() -> u8 {
         let window = ui.Window.open(w, h, "Input Overlay", if a.model.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, ui.SurfaceMode.Standard {})
         if !window.is_open() { overlay.App.close(move a); return 2 }
         defer window.close()
+        let _ = window.font(ui.FACE_USER, "Noto Sans CJK JP", 0u8)
         let _ = window.set_min_size(w, h)
         let scene = ui.Scene.new<overlay.Msg>(w, h)
         let ev = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]

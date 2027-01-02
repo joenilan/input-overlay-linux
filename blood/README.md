@@ -2,23 +2,23 @@
 
 [Install or remove the Fedora sender](packaging/README.md) · [Test with OBS](../docs/joe-test.md)
 
-This local R&D project tests how a single Blood process handles a desktop UI, device input and OBS transport. It consumes Plasma UI on the `blood` branch. The [C++ and Rust sender](../client/README.md) is maintained separately on `linux-sender`. See the [development guide](../docs/blood-development.md) for the design references, package boundary and measurement rules.
+This local R&D project tests how a single Blood process handles a desktop UI, device input and OBS transport. It consumes Plasma UI on the `main` branch. The [C++ and Rust sender](../client/README.md) is maintained separately on `linux-sender`. See the [development guide](../docs/blood-development.md) for the design references, package boundary and measurement rules.
 
-The gaming PC runs one Blood program with a Plasma UI 0.2.0 frontend. It owns the UI, Linux device selection and input handling, event translation, OBS packet encoding, WebSocket connection, retry and settings. No Rust app or io_client process runs alongside it. The shell launcher builds and starts the executable. Blood's UI library uses native system libraries and the lab's Rust-based wgpu-native graphics backend. The other PC still runs the normal OBS Input Overlay plugin.
+The gaming PC runs one Blood program with a Plasma UI frontend. It owns the UI, Linux device selection and input handling, event translation, OBS packet encoding, WebSocket connection, retry and settings. No Rust app or io_client process runs alongside it. The shell launcher builds and starts the executable. Blood's UI library uses native system libraries and the lab's Rust-based wgpu-native graphics backend. The other PC still runs the normal OBS Input Overlay plugin.
 
 [Feature audit](../docs/sender-parity.md) · [Keyboard and search](../docs/keyboard.md) · [Device recovery](../docs/hotplug.md) · [Paired resource soak](../docs/sender-soak.md) · [CPU and latency experiments](../docs/active-cpu.md) · [Joe’s first OBS test](../docs/joe-test.md)
 
 ## Local dependencies
 
-Use Blood 0.0.25, Bash, Git, jq, Clang, wgpu-native v29, Vulkan and the libsystemd development files (sd-bus). The launcher checks `PATH` first and falls back to `$HOME/.blood/bin`. It selects the [workspace](workspace.blood) version for child processes even when the shell selects another installed version. The launcher uses the lab's local `$HOME/git/blood-lab/tools/bin/wgpu-cc` when present. Set `BLOOD_CC` to override it.
+Use Blood 0.0.30, Bash, Git, jq, Clang, wgpu-native v29, Vulkan and the libsystemd development files (sd-bus). The launcher checks `PATH` first and falls back to `$HOME/.blood/bin`. It selects the [workspace](workspace.blood) version for child processes even when the shell selects another installed version. The launcher uses the lab's local `$HOME/git/blood-lab/tools/bin/wgpu-cc` when present. Set `BLOOD_CC` to override it.
 
-The frozen build needs the packages in [package.lock](package.lock) from Blood tag `v0.0.25` at `427981f4d5a5`. It uses the offline package cache or a local Blood Git checkout at `$HOME/git/blood-lab/blood-0.0.25` (override with `BLOOD_SOURCE`). With a local clone the launcher runs `blood pkg fetch` against that clone and then verifies the lock offline. Without one, first populate the cache with `blood pkg fetch` using the default source. Blood records the fetch URL and commit even when package hashes match. Keep the same source for subsequent runs. The launcher only permits local Git transport.
+Run `blood pkg fetch` once to populate the package cache from [package.lock](package.lock). The launcher verifies the lock offline. It keeps separate app and native compiler stores under `$XDG_CACHE_HOME/input-overlay/blood-<version>/` (default cache root `~/.cache`), keyed by checkout path to avoid reading stale data after an upgrade. Keep any explicit Blood source override consistent between fetch and build.
 
-The build uses Plasma UI 0.2.0 at `e93fcb1e61041b4df66bc96290045fc30e62cf27`. The source distribution includes the exact snapshot. From a Git checkout, provide the [Plasma repository](https://github.com/zomlit/plasma-ui) at `$HOME/git/plasma-ui` with that revision locally available, or set `PLASMA_SOURCE` to the matching package directory. The launcher verifies all files against [plasma.sha256](plasma.sha256) before use. For an older build, move the previous `build/plasma` aside first.
+The [app manifest](app/package.blood) pins [Plasma UI v0.5.0](https://github.com/zomlit/plasma-ui/releases/tag/v0.5.0) with FFI approval for its UI dependency. The lock selects `6f64ae6`. Run `blood pkg update` only when deliberately updating dependencies and review the diff before building.
 
 Run `packaging/package.sh` from this workspace for a Fedora archive with a relative runtime path and a separate source archive. Use the normal Blood toolchain layout or set `BLOOD_ROOT` and `WGPU_ROOT` to the compiler and runtime directories. The install script accepts the verified runtime ZIP as an offline argument.
 
-Blood requires a real workspace directory for a path dependency. The [workspace](workspace.blood) includes `build/plasma` and the app resolves it by name. Blood still verifies the external UI dependencies against [package.lock](package.lock). Run `./run.sh --check` before direct package commands on a fresh checkout. For the native Linux build the launcher copies the locked UI and its dependencies into a disposable workspace. The four Linux host files in `pkg/ui/linux` that supply the custom frame override their upstream counterparts there. Those files follow the 0.0.25 host and preserve its separate left, right and middle button events. Neither the package cache nor the sibling checkout is modified.
+The Linux launcher copies Plasma and UI from the verified package cache into a temporary workspace. The four local Linux host files in `pkg/ui/linux` override the upstream frame there. The source archive contains the manifests, lock and host overrides. Populate the package cache before building it.
 
 ## Try it
 
@@ -28,7 +28,7 @@ After a release build, launch the local demo directly from any directory with th
 
 Choose **Start demo**. **Details** shows the event counters and activity graph. **Back** returns to the compact view. Choose **Stop demo** to unlock settings.
 
-From the root of the `blood` branch checkout, enter the Blood workspace. Run the remaining commands from there.
+From the root of the `main` branch checkout, enter the Blood workspace. Run the remaining commands from there.
 
     cd blood
     ./run.sh
@@ -107,7 +107,7 @@ Open **Details → Diagnostics → Devices** to check the names, event numbers a
 | app/wire.blood | Scope filtering, hold and modifier state, three wire formats |
 | app/sender.blood | TCP, WebSocket, reconnection and shutdown |
 
-The program includes a port of GPL-2.0-only input-overlay translation and packet logic. See LICENSE and app/wire.blood. Vendored Blood packages retain their MIT license in `pkg/LICENSE`. The HTTP, HTML, schedule, TLS and verify sources are based on 0.0.23 with local compatibility changes. The Linux build uses the locked 0.0.25 packages for UI and ABI. It takes only `shell_linux.c`, `shell_linux.h`, `wayland_linux.c` and `x11_linux.c` from the old desktop subset, ported to 0.0.24 and unchanged for 0.0.25. The window dispatches events to the model. The outer loop owns the linear descriptors. The WebSocket client comes from `pkg/http`.
+The program includes a port of GPL-2.0-only input-overlay translation and packet logic. See LICENSE and app/wire.blood. Vendored Blood packages retain their MIT license in `pkg/LICENSE`. The bundled HTTP, HTML, schedule, TLS (including tls.io) and verify packages come from Blood 0.0.30. The sender does not use the separate http.h3, http.tls or tls.awslc packages. The Linux build uses the locked 0.0.30 packages for UI and ABI. It takes only `shell_linux.c`, `shell_linux.h`, `wayland_linux.c` and `x11_linux.c` from the local desktop sources, with the sender’s frame changes applied to Blood 0.0.30. The window dispatches events to the model. The outer loop owns the linear descriptors. The WebSocket client comes from `pkg/http`.
 
 ## Checks
 
@@ -116,6 +116,7 @@ The program includes a port of GPL-2.0-only input-overlay translation and packet
     flock --close "$lock" ./run.sh --test
     flock --close "$lock" ./run.sh --build
     flock --close "$lock" tests/private.sh
+    flock --close "$lock" env FIELD_TEST=1 tests/private.sh
     flock --close "$lock" env REVIEW_TEST=1 tests/private.sh
     flock --close "$lock" env LOOPBACK_TEST=1 tests/private.sh
     flock --close "$lock" env TIMED_TEST=1 tests/private.sh
@@ -133,16 +134,16 @@ The program includes a port of GPL-2.0-only input-overlay translation and packet
 
 The restart fixture keeps one sender open through receiver shutdown, reset, WebSocket close, temporary listener loss, keyboard access recovery and sustained simultaneous input. It uses a private receiver on an ephemeral loopback port.
 
-The hotplug and latency fixtures acquire the shared lock internally. They use isolated device trees and synthetic FIFOs in temporary builds. If the sibling package has changed, both reuse the main build’s existing Plasma snapshot and verify its checksums again. For manual inspection, use the same provenance settings for every Blood invocation.
+The hotplug and latency fixtures acquire the shared lock internally. They use isolated device trees and synthetic FIFOs in temporary builds. Both use the project lockfile. For manual inspection, use the same provenance settings for every Blood invocation.
 
     . "$HOME/git/blood-lab/env.sh"
-    export BLOOD_TOOLCHAIN=0.0.25
+    export BLOOD_TOOLCHAIN=0.0.30
     blood --frozen pkg fetch --offline
     blood pkg info plasma
     flock --close "$lock" blood check
     flock --close "$lock" blood lint app
 
-The private tests use Xvfb, XTest, ImageMagick 7 and Python 3. The custom frame test runs on its own virtual KWin with Spectacle and Pillow. It uses a private Wayland pointer and never connects to the OBS PC. With `--restore-size`, a temporary KWin rule proposes the former 480 × 220 size at startup and tray restore. Both captures must measure 460 × 154. The window icon bindings in `linux/protocols/` are unmodified `wayland-scanner` output from xdg-toplevel-icon-v1, using `client-header` and `private-code`. The demo test checks the rendered activity bar and both event counters. The loopback receiver needs port 16899 free on localhost. Run only one copy of that test at a time.
+The field test uses xmodmap in private Xvfb to type Japanese characters, check the ASCII-only sender name rule and save corrected values. Install Noto Sans CJK JP for Japanese glyphs. The private tests use Xvfb, XTest, ImageMagick 7 and Python 3. The custom frame test runs on its own virtual KWin with Zwoop and Pillow. It uses a private Wayland pointer and never connects to the OBS PC. With `--restore-size`, a temporary KWin rule proposes the former 480 × 220 size at startup and tray restore. Both captures must measure 460 × 154. The window icon bindings in `linux/protocols/` are unmodified `wayland-scanner` output from xdg-toplevel-icon-v1, using `client-header` and `private-code`. The demo test checks the rendered activity bar and both event counters. The loopback receiver needs port 16899 free on localhost. Run only one copy of that test at a time.
 
 To compare two Blood releases locally, run the following command after building the release. The baseline is the archived binary from before Plasma integration. The lab's current release already includes Plasma.
 
@@ -167,7 +168,7 @@ Both builds used Blood 0.0.23 on Linux x86-64. Each of three paired Xvfb runs us
 
 The binary grew by 8 KiB. Individual PSS samples were 145.6, 143.2 and 111.5 MiB before Plasma and 145.0, 143.4 and 143.5 MiB with Plasma. The low third baseline sample and short CPU windows limit comparisons. These measurements cover idle windows only.
 
-## Active I/O and Plasma UI 0.2.0
+## Active I/O and Plasma UI
 
 The window waits on the socket, keyboard and mouse with one-shot Linux descriptor watches. It wakes for input, UI events or the earliest deadline. Unavailable watches, pending writes and nonblocking connects keep a short fallback. The sender samples the visible chart once per second. Status changes and user actions update the view immediately.
 

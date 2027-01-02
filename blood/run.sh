@@ -19,9 +19,6 @@ case "$mode" in
 esac
 if [[ $mode != --headless-render && $# -gt 1 ]]; then exit 2; fi
 
-# Resolve the sibling library by name
-# as a local workspace member. Check every file before the compiler sees it.
-export GIT_ALLOW_PROTOCOL=file
 version=$(sed -nE 's/^[[:space:]]*toolchain: "([^"]+)".*/\1/p' workspace.blood)
 export BLOOD_TOOLCHAIN="$version"
 [[ -n $version && $(blood --version) == "blood $version "* ]] || {
@@ -29,43 +26,20 @@ export BLOOD_TOOLCHAIN="$version"
     exit 1
 }
 source_dir=${BLOOD_SOURCE:-"$lab/blood-$version"}
-plasma_src=${PLASMA_SOURCE:-"$HOME/git/plasma-ui/plasma"}
 out="$PWD/build"
-plasma="$out/plasma"
+# Compiler stores are version-specific. Keep the staged host and package graphs separate.
+store="${XDG_CACHE_HOME:-$HOME/.cache}/input-overlay/blood-$version/$(printf %s "$PWD" | sha256sum | cut -c1-16)"
+export BLOOD_DB="$store/app"
 mkdir -p "$out"
 stage=$(mktemp -d "$out/native.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
-verify_plasma() {
-    [[ -d $1 && ! -L $1 ]] &&
-        (cd "$1" && export LC_ALL=C && sha256sum -- *.blood) | diff -u plasma.sha256 -
-}
-# Blood requires a real directory inside the checkout for workspace members.
-# Reuse an already verified snapshot even if the sibling has moved on.
-if [[ ! -e "$plasma" ]]; then
-    mkdir "$stage/library"
-    revision=e93fcb1e61041b4df66bc96290045fc30e62cf27
-    if [[ -z ${PLASMA_SOURCE:-} ]] && git -C "$plasma_src/.." cat-file -e "$revision:plasma" 2>/dev/null; then
-        git -C "$plasma_src/.." archive "$revision:plasma" | tar xf - -C "$stage/library"
-    else
-        cp "$plasma_src"/*.blood "$stage/library/"
-    fi
-    if ! verify_plasma "$stage/library"; then
-        echo 'Plasma differs from the reviewed 0.2.0 sources. Check PLASMA_SOURCE.' >&2
-        exit 1
-    fi
-    mv -T "$stage/library" "$plasma"
-fi
-verify_plasma "$plasma"
 if [[ -e "$source_dir/.git" ]]; then
     export BLOOD_PKG_OFFICIAL_REPO="$(realpath "$source_dir")"
-    # Receipts include the fetch URL and revision. A frozen fetch can only
-    # check them. Populate a cold cache from the local clone using the lock.
-    blood pkg fetch
 fi
+# Never advance main during a build. Use the exact Git tree in package.lock.
 blood --frozen pkg fetch --offline
-blood --frozen --json pkg info plasma | jq -e '
-    .source == {"kind":"workspace","path":"build/plasma"} and .version == "0.2.0"
-    and .deps == ["ui"] and .caps == [] and .allow_ffi == false' >/dev/null
+plasma=$(blood --frozen --json pkg info plasma | jq -er '
+    select(.cached and .source.path == "plasma") | .cache_path')
 if [[ $mode == --check ]]; then
     blood check
     blood lint app
@@ -89,10 +63,12 @@ for dir in app plasma; do
     src=$dir
     if [[ $dir == plasma ]]; then src=$plasma; fi
     for file in "$src"/*.blood; do
-        [[ $file == */package.blood ]] || ln "$file" "$stage/$dir/"
+        [[ $file == */package.blood ]] || cp "$file" "$stage/$dir/"
     done
     # The native workspace provides its own UI member.
-    sed -E 's/, source: \.Blood//; s/, allow_callbacks: \["blood_ui_live_relayout_cb"\]//' \
+    sed -E '/Dep \{ name: "plasma", source: \.Git/,/allow_ffi: true \}/c\
+        Dep { name: "plasma", allow_ffi: true }
+        s/, source: \.Blood//; s/, allow_callbacks: \["blood_ui_live_relayout_cb"\]//' \
         "$src/package.blood" > "$stage/$dir/package.blood"
 done
 cat >"$stage/workspace.blood" <<WORKSPACE
@@ -100,6 +76,7 @@ Workspace { toolchain: "$version", members: ["app", "linux", "plasma", "pkg/**"]
 WORKSPACE
 (
     cd "$stage"
+    export BLOOD_DB="$store/native"
     case "$mode" in
         --check) blood check; blood lint linux ;;
         --test) blood test app ;;

@@ -3,7 +3,10 @@ Package {
     version: "0.2.0"
     ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
-        Dep { name: "plasma" }
+        Dep { name: "plasma", source: .Git {
+            url: "https://github.com/zomlit/plasma-ui.git",
+            tag: "v0.5.0", path: "plasma"
+        }, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

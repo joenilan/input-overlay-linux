@@ -25,6 +25,12 @@ test "compact home has a single primary action, no switches, plot, advanced fiel
         let r = scene.rect_of(start) ?? ui.Rect.zero()
         assert std.text.contains(scene.a11y.speak(start),"Connect")
         let receiver = scene.rect_of(root.child("receiver")) ?? ui.Rect.zero()
+        let badge = scene.rect_of(root.child("receiver").child("status")) ?? ui.Rect.zero()
+        let host = scene.rect_of(root.child("receiver").child("host")) ?? ui.Rect.zero()
+        assert badge.h > 0.0 && host.right() < badge.x && badge.right() <= receiver.right()
+        let header = root.child("header")
+        assert std.text.contains(scene.a11y.speak(plasma.button_id(header.child("edit"))),"Settings")
+        assert std.text.contains(scene.a11y.speak(plasma.button_id(header.child("details"))),"Details")
         let note = scene.rect_of(root.child("note")) ?? ui.Rect.zero()
         assert m.window_height() == 154 && r.x == 10.0 && r.w == 440.0 && r.h == 34.0
         assert receiver.h > 0.0 && r.y-receiver.bottom() == 8.0
@@ -146,11 +152,11 @@ test "custom window actions remain separate from connection and page changes" {
             if page == 3 { m.info.open = false; m.phase = .Confirm }
             scene.invalidate()
             let _ = scene.step_with(m,mut sh,ui.OutlineText {},draw)
-            let hide = scene.rect_of(buttons.child("minimize")) ?? ui.Rect.zero()
-            let close = scene.rect_of(buttons.child("close")) ?? ui.Rect.zero()
+            let hide = scene.rect_of(plasma.button_id(buttons.child("minimize"))) ?? ui.Rect.zero()
+            let close = scene.rect_of(plasma.button_id(buttons.child("close"))) ?? ui.Rect.zero()
             assert hide.w >= 24.0 && hide.right() <= close.x && close.right() <= 450.0 && close.h >= 24.0
-            assert std.text.contains(scene.a11y.speak(buttons.child("minimize")),"Minimize window")
-            assert std.text.contains(scene.a11y.speak(buttons.child("close")),"Close window")
+            assert std.text.contains(scene.a11y.speak(plasma.button_id(buttons.child("minimize"))),"Minimize window")
+            assert std.text.contains(scene.a11y.speak(plasma.button_id(buttons.child("close"))),"Close window")
         }
         m.update(.MinimizeWindow)
         assert m.phase is .Confirm && m.window_action is .Minimize

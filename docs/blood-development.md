@@ -4,7 +4,7 @@ The R&D question is whether one Blood process can handle a responsive desktop UI
 
 ## Local working rules
 
-Keep the work local. Joe must explicitly approve commits, pushes and publication separately. Keep build products, screenshots and logs under the ignored `blood/build/` directory. Preserve the original lab copy and use the `blood` branch for changes.
+Keep the work local. Joe must explicitly approve commits, pushes and publication separately. Keep build products, screenshots and logs under the ignored `blood/build/` directory. Preserve the original lab copy and use the `main` branch for changes.
 
 Run one heavy job at a time across the Blood projects. Use the shared exclusive lock at `$HOME/.cache/blood-heavy.lock` for each build, suite and benchmark, releasing between batches. See the [commands](../blood/README.md#checks) and coordinate conflicts with Rio. Keep the loopback receiver exclusive to one test on port 16899. Never run two live senders together.
 
@@ -12,9 +12,15 @@ Run one heavy job at a time across the Blood projects. Use the shared exclusive 
 
 Haiwire and Jawjack are design references for the compact layout, clear control hierarchy and readable status indicators. Keep the difference between simulation, disconnected live mode and active transmission visible. The application owns input permissions, device review, validation and transport state.
 
-The [manifest](../blood/app/package.blood) resolves Plasma UI 0.2.0 by name in a local Blood 0.0.25 workspace. The [launcher](../blood/run.sh) checks the exact working-tree files against [SHA-256 digests](../blood/plasma.sha256) and verifies the workspace package version, UI dependency and absence of capabilities or FFI. This replaces the historical 0.1.0 Git dependency at `1771878`. The lockfile covers the external Blood packages. The Linux build uses the same locked UI in a temporary workspace with the overlay’s frame changes. A clean Git build needs the pinned Plasma revision. The source archive includes that snapshot. The [local build notes](../blood/README.md#local-dependencies) cover staging and provenance.
+The [app manifest](../blood/app/package.blood) pins Plasma UI v0.5.0 with FFI approval. The [launcher](../blood/run.sh) uses the locked Git package for both ordinary checks and the native workspace. Run `blood pkg fetch` before the first offline build. See [local build notes](../blood/README.md#local-dependencies).
 
-Keep framework fixes in Plasma. Send component gaps to the Plasma maintainers through Rio with the version, screen, interaction and expected behavior. Never edit hard-linked build inputs or cached package sources. Switching back to a Git dependency requires an approved Plasma revision. No publication is needed for local testing.
+Keep framework fixes in Plasma. Send component gaps to the Plasma maintainers through Rio with the version, screen, interaction and expected behavior. Never edit hard-linked build inputs or cached package sources. No publication is needed for local testing.
+
+## Blood 0.0.30 and Plasma UI 0.5.0
+
+The package lock selects Plasma UI v0.5.0 at `6f64ae650057f3b03f85353ac55171025f8e5723`. The locked Blood packages and vendored workspace members use v0.0.30 at `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309`. The sender has its own application version.
+
+Refresh the vendored workspace members together with the lockfile. Exclude the independent http.h3, http.tls and tls.awslc packages because the native workspace discovers all nested packages. Reapply the four Linux frame overrides to the matching host sources. Check the frame, tray and synthetic WebSocket profiles before installing.
 
 ## Blood 0.0.25 migration
 
@@ -36,7 +42,7 @@ Run the [checks](../blood/README.md#checks) in order from `blood/`, using tempor
 | `./run.sh --release` then `tests/wayland.sh` | Native Wayland startup and frame submission when verified with surface configuration and buffer attachment |
 | `TRAY_TEST=1 tests/wayland.sh` | Private KWin script closes only the test PID. The test requires a Wayland close event, a surface unmap, SNI activation and a new committed buffer. |
 | `tests/hotplug.sh --keyboard` | [Keyboard reference comparison](keyboard.md) with the original C++ encoder, synthetic devices and private dark and light windows |
-| `tests/frame.sh` | Private virtual KWin, Spectacle and Pillow verify custom controls, drag, minimize, restore and painted heights. Run under the shared lock. |
+| `tests/frame.sh` | Private virtual KWin, Zwoop, and Pillow verify custom controls, drag, minimize, restore and painted heights. Run under the shared lock. |
 | `tests/hotplug.sh --quick` | Private first setup, preference import, cancel, reconnect after restart, changed identity and forgotten devices with loopback and FIFOs |
 | `tests/hotplug.sh --tray` | Private session bus, mock StatusNotifier watcher, Xvfb and synthetic FIFO devices. Requires Python GObject, dbus-run-session and ImageMagick. |
 | `tests/hotplug.sh` | [Private device recovery](hotplug.md) with synthetic identities, alias collisions, denied access, hold releases and reapproval |

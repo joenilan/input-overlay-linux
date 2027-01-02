@@ -33,6 +33,21 @@ int main(int argc, char **argv) {
         XTestFakeButtonEvent(d,1,True,40);
         XTestFakeButtonEvent(d,1,False,50);
         XTestFakeMotionEvent(d,-1,1,1,50); // Capture without hover styling.
+    } else if(!strcmp(argv[1],"select-all")) {
+        KeyCode ctrl=XKeysymToKeycode(d,XStringToKeysym("Control_L"));
+        KeyCode akey=XKeysymToKeycode(d,XStringToKeysym("a"));
+        XTestFakeKeyEvent(d,ctrl,True,10);
+        XTestFakeKeyEvent(d,akey,True,10);
+        XTestFakeKeyEvent(d,akey,False,10);
+        XTestFakeKeyEvent(d,ctrl,False,10);
+    } else if(!strcmp(argv[1],"japanese")) {
+        // The private display maps these two keys to 日 and 本 before launch.
+        for(int i=0;i<2;i++) {
+            KeyCode code=XKeysymToKeycode(d,i ? 0x0100672c : 0x010065e5);
+            if(!code) return 4;
+            XTestFakeKeyEvent(d,code,True,30);
+            XTestFakeKeyEvent(d,code,False,30);
+        }
     } else if(!strcmp(argv[1],"close")) {
         XEvent event = {0};
         event.xclient.type = ClientMessage;

@@ -1,5 +1,5 @@
 // Native window host and its local UI are assembled only for Linux builds.
 Workspace {
-    toolchain: "0.0.25"
-    members: ["app", "build/plasma", "pkg/http", "pkg/html", "pkg/schedule", "pkg/tls", "pkg/tls/io", "pkg/verify"]
+    toolchain: "0.0.30"
+    members: ["app", "pkg/http", "pkg/html", "pkg/schedule", "pkg/tls", "pkg/tls/io", "pkg/verify"]
 }

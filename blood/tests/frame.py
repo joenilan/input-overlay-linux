@@ -10,11 +10,19 @@ from PIL import Image
 from tray_host import Host
 
 
+def capture(dest):
+    assert os.environ['WAYLAND_DISPLAY'] == 'overlay-test'
+    tool = os.environ['FRAME_CAPTURE']
+    args = ['capture']
+    dest.unlink(missing_ok=True)
+    subprocess.run(['timeout','6',tool,*args,'-o',str(dest.resolve())],check=True)
+
+
 def shot(app, tag, height):
     time.sleep(.65)
     assert app.poll() is None
     dest = Path('build/frame') / (tag+'.png')
-    subprocess.run(['timeout','6','spectacle','-b','-n','-f','-o',str(dest.resolve())],check=True)
+    capture(dest)
     with Image.open(dest) as image:
         im = image.convert("RGB")
     # The old renderer left the bottom half in the host's clear color.
@@ -51,17 +59,18 @@ def click(origin, x, y):
 def absent(tag):
     time.sleep(.65)
     dest = Path('build/frame') / (tag+'.png')
-    subprocess.run(['timeout','6','spectacle','-b','-n','-f','-o',str(dest.resolve())],check=True)
+    capture(dest)
     with Image.open(dest) as im:
         assert (169,156,244) not in {col for _,col in im.convert('RGB').getcolors(1_000_000) or []}, tag
 
 
 def unminimize(host, app):
     # Exercise a normal compositor restore on the test-owned window only.
-    script = Path.home()/'restore.js'
+    name = 'restore-' + str(time.monotonic_ns())
+    script = Path.home()/(name+'.js')
     script.write_text('for (const w of workspace.windowList()) { if (w.pid == %d && w.minimized) w.minimized = false; }' % app.pid)
     idx, = host.call('org.kde.KWin','/Scripting','org.kde.kwin.Scripting','loadScript',
-                     '(ss)',str(script),'overlay-restore')
+                     '(ss)',str(script),name)
     host.call('org.kde.KWin',f'/Scripting/Script{idx}','org.kde.kwin.Script','run')
 
 

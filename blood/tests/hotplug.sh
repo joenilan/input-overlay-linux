@@ -14,12 +14,7 @@ case ${1:-} in
     --latency) test_case=latency; argument=${2:-5} ;;
     *) echo "usage: $0 [--keyboard | --restart | --quick | --tray | --latency seconds]" >&2; exit 2 ;;
 esac
-# Follow the main build's reviewed snapshot if the sibling has moved on.
-# The disposable launcher verifies its own copy against plasma.sha256.
-if [[ -d build/plasma && ! -L build/plasma ]]; then
-    export PLASMA_SOURCE="$PWD/build/plasma"
-fi
-cp -a app linux pkg package.lock plasma.sha256 workspace.blood run.sh "$stage/"
+cp -a app linux pkg package.lock workspace.blood run.sh "$stage/"
 (
     cd "$stage"
     python3 - "$test_case" <<'PY'

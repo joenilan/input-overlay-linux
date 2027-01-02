@@ -34,7 +34,11 @@ cat >"$tmp/bus.conf" <<BUS
   </policy>
 </busconfig>
 BUS
-env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$tmp" XDG_RUNTIME_DIR="$tmp" \
+capture=$(command -v zwoop) || {
+    echo 'Install Zwoop for private frame captures.' >&2
+    exit 1
+}
+env -i FRAME_CAPTURE="$capture" PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$tmp" XDG_RUNTIME_DIR="$tmp" \
   XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data" \
   PRIVATE_OVERLAY_TEST=1 RESTORE_SIZE_TEST="$restore" XDG_SESSION_TYPE=wayland QT_FORCE_STDERR_LOGGING=1 \
   dbus-run-session --config-file="$tmp/bus.conf" -- bash -eu <<'SESSION'
@@ -51,5 +55,16 @@ done
 timeout 6 wayland-info >"$HOME/interfaces"
 grep -q xdg_toplevel_icon_manager_v1 "$HOME/interfaces"
 grep -q org_kde_kwin_fake_input "$HOME/interfaces"
+if [[ ${FRAME_CAPTURE##*/} == zwoop ]]; then
+    # Zwoop capture is a client. Start its service only inside this test bus.
+    "$FRAME_CAPTURE" >"$HOME/capture.log" 2>&1 &
+    grab=$!
+    trap 'kill "$grab" "$wm" 2>/dev/null || true; wait "$grab" "$wm" || true' EXIT
+    for i in {1..50}; do
+        "$FRAME_CAPTURE" screens >/dev/null 2>&1 && break
+        kill -0 "$grab" || { tail "$HOME/capture.log"; exit 1; }
+        sleep .1
+    done
+fi
 python3 -B tests/frame.py
 SESSION
