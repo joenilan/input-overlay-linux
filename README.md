@@ -1,4 +1,9 @@
-# Input Overlay Linux Sender
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/input-overlay-dark.svg">
+    <img src="docs/brand/input-overlay-light.svg" alt="Input Overlay, Linux sender in Blood with Plasma UI" width="420">
+  </picture>
+</h1>
 
 Send keyboard and mouse input from a Linux gaming PC to the Input Overlay plugin on your OBS PC. The Blood sender starts disconnected, remembers reviewed devices and reconnects after OBS restarts.
 
